@@ -149,14 +149,18 @@ declare module 'orca' {
       output: SessionSnapshot
     }
     /**
-     * Stops one session; only a `done` session with known state is accepted. When `pid` is
-     * provided, the worker re-reads the session's live lease and verifies `ownerProcess.pid`
-     * and `ps` `lstart` before signalling it.
+     * Stops one session; only a `done` session with known state and a closed tab is accepted. The
+     * worker re-reads the tab store and, when `pid` is provided, the session's live lease, and
+     * verifies `ownerProcess.pid` and `ps` `lstart` before signalling it.
      */
     'sessions.close': {
       input: {
         workspaceId: string
+        /** The row's id and its canonical Orca id; a tab or a record may be keyed by either. */
         sessionId?: string | null
+        orcaSessionId?: string | null
+        /** The workspace directory, so the record lookup narrows exactly as the snapshot does. */
+        workspacePath?: string | null
         terminalId?: string | null
         pid?: number | null
         dryRun?: boolean

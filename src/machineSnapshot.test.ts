@@ -37,23 +37,40 @@ function sqliteJson(dbPath: string, sql: string): Promise<unknown[] | null> {
   })
 }
 
-/** Every open tab as `agent-session:<entityId>` / `terminal:<entityId>`, read without the plugin. */
-async function directTabs(dbPath: string): Promise<Set<string>> {
-  const rows =
-    (await sqliteJson(
-      dbPath,
-      "select json_object('k',part_key,'p',payload) as row from profile_state_document_parts " +
-        "where domain='workspaceSession' and part_key like '[\"unifiedTabs\",%'"
-    )) ?? []
+/**
+ * Every open tab as `agent-session:<entityId>` / `terminal:<entityId>`, read without the plugin.
+ * `null` when the store is not the shape this version understands — the same refusal the plugin
+ * makes, so a reshaped store cannot look like a clean comparison.
+ */
+async function directTabs(dbPath: string): Promise<Set<string> | null> {
+  const rows = await sqliteJson(
+    dbPath,
+    "select part_key as k, payload as p from profile_state_document_parts " +
+      "where domain='workspaceSession' and part_key like '[\"unifiedTabs\",%'"
+  )
+  if (rows === null) return null
   const tabs = new Set<string>()
   for (const raw of rows) {
-    const part = JSON.parse(String((raw as { row?: unknown }).row ?? '')) as { p?: string }
-    const payload = part.p && part.p.trim() !== '' ? (JSON.parse(part.p) as unknown) : []
-    for (const tab of Array.isArray(payload) ? payload : []) {
+    if (!raw || typeof raw !== 'object') return null
+    const part = raw as { k?: unknown; p?: unknown }
+    // The plugin reads an empty string or a non-array payload as `unknown`, not as "no tabs"; this
+    // direct read must refuse the same way, so a bad store cannot look like a clean comparison.
+    if (typeof part.k !== 'string') return null
+    let payload: unknown = part.p
+    if (typeof part.p === 'string') {
+      try {
+        payload = JSON.parse(part.p)
+      } catch {
+        return null
+      }
+    }
+    if (!Array.isArray(payload)) return null
+    for (const tab of payload) {
       const entry = tab as { contentType?: unknown; entityId?: unknown }
-      if (typeof entry.entityId !== 'string') continue
+      if (entry.contentType !== 'agent-session' && entry.contentType !== 'terminal') continue
+      if (typeof entry.entityId !== 'string' || entry.entityId === '') return null
       if (entry.contentType === 'agent-session') tabs.add(`agent-session:${entry.entityId}`)
-      else if (entry.contentType === 'terminal') tabs.add(`terminal:${entry.entityId}`)
+      else tabs.add(`terminal:${entry.entityId}`)
     }
   }
   return tabs

@@ -55,12 +55,20 @@ test('any unrecognised unifiedTabs row makes the whole read unknown instead of l
   assert.equal(parseTabRows([row(WT, [chatTab]), { k: 42, p: '[]' }]), null)
   assert.equal(parseTabRows([row(WT, [chatTab]), 'not a row']), null)
 
-  // A tab entry with no entityId, or an unknown contentType, is a tab this plugin cannot claim to
-  // know: it is skipped, but the rows around it still count (that cannot make a session look shut
-  // when it is open, because a matching entityId is what marks it open).
-  const tabs = parseTabRows([row(WT, [chatTab, { contentType: 'agent-session' }, null, 7])])
+  // A tab whose contentType this plugin recognises but which carries no usable `entityId` is a
+  // store whose shape changed: taking the remaining rows would drop the sessions it holds.
+  assert.equal(parseTabRows([row(WT, [chatTab, { contentType: 'agent-session' }])]), null)
+  assert.equal(parseTabRows([row(WT, [{ contentType: 'terminal', entityId: 42 }])]), null)
+  assert.equal(parseTabRows([row(WT, [{ contentType: 'agent-session', entityId: '' }])]), null)
+
+  // A tab of another kind (an editor, a preview) is not this plugin's business and is skipped; a
+  // non-object tab entry cannot name a session either, so it is skipped the same way.
+  const tabs = parseTabRows([
+    row(WT, [chatTab, { contentType: 'editor', entityId: 'file-1' }, { contentType: 'preview' }, null, 7])
+  ])
   assert.ok(tabs)
   assert.deepEqual([...tabs.agentSessionIds], [CHAT])
+  assert.equal(tabs.terminalIds.size, 0)
 })
 
 test('a payload column stored as JSON text parses the same way as an object array', () => {
@@ -133,6 +141,12 @@ test('a chat with no id at all is unknown, not closed: nothing can prove its tab
   const tabs: OpenTabs = { agentSessionIds: new Set([CHAT]), terminalIds: new Set() }
   assert.equal(tabStateOf({ terminalId: null, sessionId: null, orcaSessionId: null }, tabs), 'unknown')
   assert.equal(tabStateOf({ terminalId: null, sessionId: '', orcaSessionId: '' }, tabs), 'unknown')
+})
+
+test('a terminal session stays decidable without a session id: its terminalId is enough', () => {
+  const tabs: OpenTabs = { agentSessionIds: new Set([CHAT]), terminalIds: new Set([TERM]) }
+  assert.equal(tabStateOf({ terminalId: TERM, sessionId: null, orcaSessionId: null }, tabs), 'open')
+  assert.equal(tabStateOf({ terminalId: 'term-other', sessionId: null, orcaSessionId: null }, tabs), 'closed')
 })
 
 test('every id the row carries counts: a tab on the canonical id closes the native-id row', () => {

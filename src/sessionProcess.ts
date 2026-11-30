@@ -437,5 +437,5 @@ export async function stopSessionByLease(options: {
   if (dryRun) return { ...base, ok: true, ...detail, tab: gate.tab }
 
   const outcome = await signalAndWait(base, found.target, ops)
-  return { ...detail, ...outcome }
+  return { ...detail, ...outcome, tab: gate.tab }
 }

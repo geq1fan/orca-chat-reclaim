@@ -323,6 +323,61 @@ test('an unreadable tab store shows the banner and disables every close and recl
   assert.deepEqual(view.errors, [])
 })
 
+test('a single-row close sends the canonical id and workspace path, like reclaim does', async () => {
+  const sent: Record<string, unknown>[] = []
+  const one: SessionSnapshot = {
+    workspaces: [{ id: 'folder:1', name: '小小', kind: 'folder', path: '/tmp/bot', terminalCount: 0 }],
+    sessions: [
+      row({
+        workspaceId: 'folder:1',
+        workspaceName: '小小',
+        workspaceKind: 'folder',
+        workspacePath: '/tmp/bot',
+        terminalId: null,
+        sessionId: '/tmp/pi.jsonl',
+        orcaSessionId: 'orca-pi-1',
+        process: 'running',
+        pairing: 'lease',
+        matchedPid: 900,
+        matchedPgid: 900
+      })
+    ],
+    currentWorkspaceId: 'folder:1',
+    workspacesTruncated: false,
+    failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
+    recentOps: []
+  }
+  view = await mount(panel, {
+    host: mockHost({
+      storage: stored(['folder:1'], true),
+      requests: {
+        'sessions.list': () => one,
+        'sessions.close': (input) => {
+          sent.push(input as Record<string, unknown>)
+          return ok(input)
+        }
+      }
+    })
+  })
+
+  await view.press({ role: 'button', text: '关闭' })
+  await view.press({ role: 'button', text: '确认关闭' })
+
+  assert.deepEqual(sent, [
+    {
+      workspaceId: 'folder:1',
+      sessionId: '/tmp/pi.jsonl',
+      orcaSessionId: 'orca-pi-1',
+      workspacePath: '/tmp/bot',
+      terminalId: null,
+      pid: 900
+    }
+  ])
+  assert.deepEqual(view.errors, [])
+})
+
 test('shows the host error when a close is refused', async () => {
   view = await mount(panel, {
     host: mockHost({

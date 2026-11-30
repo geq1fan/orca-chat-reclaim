@@ -68,10 +68,17 @@ export function parseTabRows(rows: unknown): OpenTabs | null {
     for (const tab of payload) {
       if (!tab || typeof tab !== 'object' || Array.isArray(tab)) continue
       const entry = tab as { contentType?: unknown; entityId?: unknown }
-      const entityId = nonEmptyString(entry.entityId)
-      if (!entityId) continue
-      if (entry.contentType === 'agent-session') agentSessionIds.add(entityId)
-      else if (entry.contentType === 'terminal') terminalIds.add(entityId)
+      const contentType = entry.contentType
+      // A tab this plugin recognises must name the session it holds. If Orca renames `entityId`,
+      // that tab would silently vanish and its session would read `closed` — the one direction
+      // that kills a conversation someone is looking at. Anything unrecognised (an editor, a
+      // preview) is simply not this plugin's business and is skipped.
+      if (contentType === 'agent-session' || contentType === 'terminal') {
+        const entityId = nonEmptyString(entry.entityId)
+        if (!entityId) return null
+        if (contentType === 'agent-session') agentSessionIds.add(entityId)
+        else terminalIds.add(entityId)
+      }
     }
   }
 
@@ -128,14 +135,16 @@ export function sessionTabIds(session: TabSession): string[] {
 /**
  * Whether this session still has a tab open. Any of its ids may be the tab's `entityId`: the tab
  * can hold the canonical Orca session id while `agents.list` reports a native id, or the reverse.
- * A row with no id at all cannot be matched, so it is `unknown` rather than assumed closed.
+ * A chat with no id at all cannot be matched, so it is `unknown` rather than assumed closed; a
+ * terminal session needs no id beyond its `terminalId`, so it is simply open or closed.
  * `openTabs === null` means the store was unreadable: `unknown`, never `closed`.
  */
 export function tabStateOf(session: TabSession, openTabs: OpenTabs | null): TabState {
   if (openTabs === null) return 'unknown'
-  const ids = sessionTabIds(session)
-  if (ids.length === 0) return 'unknown'
   // A session shown as an agent-session tab is just as open as one with a terminal tab; both count.
   if (session.terminalId !== null && openTabs.terminalIds.has(session.terminalId)) return 'open'
-  return ids.some((id) => openTabs.agentSessionIds.has(id)) ? 'open' : 'closed'
+  const ids = sessionTabIds(session)
+  if (ids.some((id) => openTabs.agentSessionIds.has(id))) return 'open'
+  // A chat with no id cannot be matched against any tab; a terminal has its terminalId to go on.
+  return session.terminalId === null && ids.length === 0 ? 'unknown' : 'closed'
 }

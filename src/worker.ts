@@ -805,10 +805,18 @@ function findAgentMatch(
   const direct = agents.find(
     (agent) =>
       (input.sessionId != null && agent.sessionId === input.sessionId) ||
+      (input.orcaSessionId != null && agent.sessionId === input.orcaSessionId) ||
       (input.terminalId != null && agent.terminalId === input.terminalId)
   )
-  if (direct || input.sessionId == null) return direct
-  const candidates = new Set(sessionCandidates(records, input.sessionId, input.workspaceId))
+  const names = [input.sessionId, input.orcaSessionId].filter((id): id is string => id != null)
+  if (direct || names.length === 0) return direct
+  // Any id the caller named resolves to the row: a row can be addressed by its canonical id.
+  const candidates = new Set<string>()
+  for (const id of names) {
+    for (const candidate of sessionCandidates(records, id, input.workspaceId, input.workspacePath ?? null)) {
+      candidates.add(candidate)
+    }
+  }
   return agents.find((agent) => agent.sessionId != null && candidates.has(agent.sessionId))
 }
 

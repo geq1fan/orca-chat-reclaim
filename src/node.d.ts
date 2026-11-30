@@ -1,5 +1,5 @@
 // The worker runs in Node, but Orca's typings keep Node's out of the plugin project and this
-// plugin has no dependencies. These three modules are declared only as far as it uses them.
+// plugin has no dependencies. These four modules are declared only as far as it uses them.
 declare module 'node:child_process' {
   export function execFile(
     file: string,

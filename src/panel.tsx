@@ -165,6 +165,10 @@ async function closeSession(row: SessionRow): Promise<void> {
       {
         workspaceId: row.workspaceId,
         sessionId: row.sessionId ?? row.orcaSessionId,
+        // Same inputs reclaim passes: the canonical id and the workspace path narrow the record
+        // lookup, so a single-row close resolves the session exactly like a batch one.
+        orcaSessionId: row.orcaSessionId,
+        workspacePath: row.workspacePath,
         terminalId: row.terminalId,
         pid: row.pairing === 'lease' ? row.matchedPid : null
       },
