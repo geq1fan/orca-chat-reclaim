@@ -4,10 +4,23 @@ import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatTitleOps } from './botChats'
+import { messageOf } from './errors'
 import { parseSessionRecordRow, type SessionRecord } from './sessionRecord'
 import { parseMemorySnapshot, type SignalOps } from './sessionProcess'
+import {
+  parseActiveProfileId,
+  parseOpenTabsOutput,
+  resolveProfileStateDbPath,
+  type OpenTabsRead
+} from './tabState'
 
 const DB_PATH = join(homedir(), 'Library', 'Application Support', 'orca', 'agent-session-domain.db')
+/** Where Orca keeps the active profile, and with it every workspace's open tabs. */
+const ORCA_DIR = join(homedir(), 'Library', 'Application Support', 'orca')
+/** One row per workspace: its `unifiedTabs` part key (JSON) and the open tabs payload. */
+const TABS_SQL =
+  "select part_key as k, payload as p from profile_state_document_parts " +
+  "where domain='workspaceSession' and part_key like '[\"unifiedTabs\",%'"
 
 function run(
   file: string,
@@ -105,6 +118,46 @@ export function createSignalOps(): SignalOps {
       run('ps', ['-Ao', 'pid,ppid,pgid,lstart,command'], {
         env: { ...process.env, LC_ALL: 'C' }
       }),
+    async listOpenTabs(): Promise<OpenTabsRead> {
+      // Every failure below means `unknown`, never "no tabs": a tab store that cannot be read or
+      // understood must not let a session still open in Orca be closed.
+      const indexPath = join(ORCA_DIR, 'orca-profile-index.json')
+      let indexJson: string
+      try {
+        indexJson = await run('cat', [indexPath])
+      } catch (error) {
+        return { tabs: null, error: `读不到 Orca profile 索引：${messageOf(error)}` }
+      }
+      const profileId = parseActiveProfileId(indexJson)
+      if (!profileId) return { tabs: null, error: 'Orca profile 索引里没有 activeProfileId' }
+
+      let authority: string
+      try {
+        authority = await run('cat', [join(ORCA_DIR, 'profiles', profileId, 'profile-state.db.authority')])
+      } catch (error) {
+        return { tabs: null, error: `读不到 profile「${profileId}」的状态库 authority：${messageOf(error)}` }
+      }
+
+      const dbPath = resolveProfileStateDbPath(ORCA_DIR, indexJson, authority)
+      if (!dbPath) {
+        return { tabs: null, error: `profile「${profileId}」的状态库不是 sqlite（authority「${authority.trim()}」）` }
+      }
+
+      let output: string
+      try {
+        output = await run('sqlite3', ['-readonly', '-json', `file:${dbPath}?mode=ro`, TABS_SQL])
+      } catch (error) {
+        return { tabs: null, error: `读不到页签表：${messageOf(error)}` }
+      }
+      // `sqlite3 -json` prints nothing for an empty result, which is indistinguishable from a
+      // renamed table or column; refuse rather than conclude that every tab is closed.
+      if (output.trim() === '') {
+        return { tabs: null, error: '页签表没有返回任何行，无法判断哪些页签还开着' }
+      }
+      const tabs = parseOpenTabsOutput(output)
+      if (tabs === null) return { tabs: null, error: '页签表返回的不是预期的 JSON 行' }
+      return { tabs, error: null }
+    },
     async readMemorySnapshot() {
       try {
         return parseMemorySnapshot(await runOrca(['diagnostics', 'memory', '--json']))

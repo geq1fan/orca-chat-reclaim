@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { SessionRow, SessionSnapshot } from './protocol'
-import { groupSessions, selectDone, selectIdle } from './sessions'
+import { describeReclaim, groupSessions, selectDone, selectIdle } from './sessions'
 
 function row(overrides: Partial<SessionRow> = {}): SessionRow {
   return {
@@ -22,6 +22,7 @@ function row(overrides: Partial<SessionRow> = {}): SessionRow {
     matchedPid: null,
     matchedPgid: null,
     processNote: null,
+    tab: 'closed',
     ...overrides
   }
 }
@@ -50,10 +51,25 @@ test('selectIdle keeps finished sessions with known state that have a terminal o
     row({ terminalId: 'other-workspace', workspaceId: 'w2' })
   ]
   assert.deepEqual(
-    selectIdle(sessions, 'w1').map((session) => `${session.terminalId}/${session.orcaSessionId ?? session.sessionId}`),
-    ['done-1/null', 'null/chat-1', 'null/orca-pi-1']
+    selectIdle(sessions).map((session) => `${session.terminalId}/${session.orcaSessionId ?? session.sessionId}`),
+    ['done-1/null', 'null/chat-1', 'null/orca-pi-1', 'other-workspace/session-1']
   )
-  assert.deepEqual(selectIdle(sessions, 'w3'), [])
+})
+
+test('selectIdle covers every workspace and keeps out rows whose tab is open or unreadable', () => {
+  const sessions = [
+    row({ terminalId: 'wipe-1', tab: 'closed' }),
+    row({ workspaceId: 'w2', workspaceName: '工作区二', terminalId: 'wipe-2', tab: 'closed' }),
+    // Still open in Orca: a person is looking at it right now.
+    row({ terminalId: 'still-open', tab: 'open' }),
+    // The tab store could not be read: never guess.
+    row({ terminalId: 'no-tabs', tab: 'unknown' }),
+    row({ workspaceId: 'w2', terminalId: 'running-chat', tab: 'open', sessionId: 'chat-open' })
+  ]
+  assert.deepEqual(
+    selectIdle(sessions).map((session) => session.terminalId),
+    ['wipe-1', 'wipe-2']
+  )
 })
 
 test('selectDone counts finished chats with known state too and excludes stateKnown=false', () => {
@@ -68,7 +84,7 @@ test('selectDone counts finished chats with known state too and excludes stateKn
     ['chat-1', 'session-1']
   )
   assert.deepEqual(
-    selectIdle(sessions, 'w1').map((session) => session.sessionId),
+    selectIdle(sessions).map((session) => session.sessionId),
     ['chat-1', 'session-1']
   )
 })
@@ -88,6 +104,8 @@ test('groupSessions puts the focused workspace first and drops empty ones', () =
     currentWorkspaceId: 'w2',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   const groups = groupSessions(snapshot)
@@ -120,6 +138,8 @@ test('groupSessions puts focused first, then active, then workspaces with no run
     currentWorkspaceId: 'focused-stopped',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
 
@@ -127,4 +147,24 @@ test('groupSessions puts focused first, then active, then workspaces with no run
     groupSessions(snapshot).map((group) => group.workspace.id),
     ['focused-stopped', 'active-1', 'active-2', 'stopped-1', 'stopped-2']
   )
+})
+
+test('describeReclaim groups the selection by workspace, three titles each, and never lists an empty run', () => {
+  const sessions = [
+    row({ workspaceId: 'w1', workspaceName: '工作区一', terminalId: 'a', title: '甲' }),
+    row({ workspaceId: 'w1', workspaceName: '工作区一', terminalId: 'b', title: '乙' }),
+    row({ workspaceId: 'w1', workspaceName: '工作区一', terminalId: 'c', title: '丙' }),
+    row({ workspaceId: 'w1', workspaceName: '工作区一', terminalId: 'd', title: '丁' }),
+    row({ workspaceId: 'w2', workspaceName: '工作区二', terminalId: 'e', title: '戊' })
+  ]
+  const plan = describeReclaim(sessions)
+  assert.equal(plan.groups.length, 2)
+  assert.equal(plan.groups[0]?.text, '「工作区一」 「甲」「乙」「丙」 等 4 个')
+  assert.equal(plan.groups[1]?.text, '「工作区二」 「戊」')
+  assert.match(plan.headline, /5 个页签已关的空闲会话（共 2 个工作区）/)
+  assert.match(plan.headline, /页签仍在 Orca 里打开的会话不会被回收/)
+
+  const empty = describeReclaim([])
+  assert.deepEqual(empty.groups, [])
+  assert.equal(empty.headline, '没有可回收的空闲会话。')
 })

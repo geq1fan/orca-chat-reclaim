@@ -70,7 +70,8 @@ const real: SessionSnapshot = {
       pairing: null,
       matchedPid: null,
       matchedPgid: null,
-      processNote: null
+      processNote: null,
+      tab: 'closed'
     },
     {
       workspaceId: 'identity:wt2:local:e0c4dee5-4607-4413-bc75-80e622164c1c',
@@ -90,7 +91,8 @@ const real: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 69170,
       matchedPgid: 69170,
-      processNote: '租约精确匹配 pid 69170（pgid 69170 · startTime 1795685994000）'
+      processNote: '租约精确匹配 pid 69170（pgid 69170 · startTime 1795685994000）',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:f8168b9e-ba71-4fbf-9b41-2b152abde888',
@@ -110,7 +112,8 @@ const real: SessionSnapshot = {
       pairing: null,
       matchedPid: null,
       matchedPgid: null,
-      processNote: '租约已释放（exit-observed），确认未运行'
+      processNote: '租约已释放（exit-observed），确认未运行',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:cf9721a4-3ce2-410f-87d5-55da80cefb6e',
@@ -130,7 +133,8 @@ const real: SessionSnapshot = {
       pairing: null,
       matchedPid: null,
       matchedPgid: null,
-      processNote: '租约已释放（exit-observed），确认未运行'
+      processNote: '租约已释放（exit-observed），确认未运行',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:9d5ad5ae-bcb1-483e-9d22-290c80b7ce8a',
@@ -150,7 +154,8 @@ const real: SessionSnapshot = {
       pairing: null,
       matchedPid: null,
       matchedPgid: null,
-      processNote: '租约已释放（exit-observed），确认未运行'
+      processNote: '租约已释放（exit-observed），确认未运行',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
@@ -170,7 +175,8 @@ const real: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 20822,
       matchedPgid: 20822,
-      processNote: '租约精确匹配 pid 20822（pgid 20822 · startTime 1795676723000）'
+      processNote: '租约精确匹配 pid 20822（pgid 20822 · startTime 1795676723000）',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
@@ -190,7 +196,8 @@ const real: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 87863,
       matchedPgid: 87863,
-      processNote: '租约精确匹配 pid 87863（pgid 87863 · startTime 1795681796000）'
+      processNote: '租约精确匹配 pid 87863（pgid 87863 · startTime 1795681796000）',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
@@ -210,7 +217,8 @@ const real: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 23646,
       matchedPgid: 23646,
-      processNote: '租约精确匹配 pid 23646（pgid 23646 · startTime 1795683828000）'
+      processNote: '租约精确匹配 pid 23646（pgid 23646 · startTime 1795683828000）',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
@@ -230,7 +238,8 @@ const real: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 56876,
       matchedPgid: 56876,
-      processNote: '租约精确匹配 pid 56876（pgid 56876 · startTime 1795685245000）'
+      processNote: '租约精确匹配 pid 56876（pgid 56876 · startTime 1795685245000）',
+      tab: 'closed'
     },
     {
       workspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
@@ -250,12 +259,15 @@ const real: SessionSnapshot = {
       pairing: null,
       matchedPid: null,
       matchedPgid: null,
-      processNote: '租约已释放（exit-observed），确认未运行'
+      processNote: '租约已释放（exit-observed），确认未运行',
+      tab: 'closed'
     }
   ],
   currentWorkspaceId: 'folder:637d87aa-162f-41f8-ba04-b7313fbcd372',
   workspacesTruncated: false,
   failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
   recentOps: [
     {
       at: 1795663235900,
@@ -302,12 +314,15 @@ const withId: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 20822,
       matchedPgid: 20822,
-      processNote: '租约精确匹配 pid 20822（pgid 20822 · startTime 1795676723000）'
+      processNote: '租约精确匹配 pid 20822（pgid 20822 · startTime 1795676723000）',
+      tab: 'closed'
     }
   ],
   currentWorkspaceId: 'folder:1',
   workspacesTruncated: false,
   failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
   recentOps: []
 }
 
@@ -332,12 +347,15 @@ const piLease: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 87863,
       matchedPgid: 87863,
-      processNote: '租约精确匹配 pid 87863（pgid 87863 · startTime 1795681796000）'
+      processNote: '租约精确匹配 pid 87863（pgid 87863 · startTime 1795681796000）',
+      tab: 'closed'
     }
   ],
   currentWorkspaceId: 'folder:1',
   workspacesTruncated: false,
   failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
   recentOps: []
 }
 
@@ -362,12 +380,83 @@ const stateUnknown: SessionSnapshot = {
       pairing: 'lease',
       matchedPid: 56876,
       matchedPgid: 56876,
-      processNote: '租约精确匹配 pid 56876（pgid 56876）；未从 Orca 获取到会话空闲状态，暂不可关闭'
+      processNote: '租约精确匹配 pid 56876（pgid 56876）；未从 Orca 获取到会话空闲状态，暂不可关闭',
+      tab: 'closed'
     }
   ],
   currentWorkspaceId: 'folder:1',
   workspacesTruncated: false,
   failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
+  recentOps: []
+}
+
+// A finished chat whose tab is still open in Orca: visible in the row, but never a close target.
+const tabOpen: SessionSnapshot = {
+  workspaces: [rowWorkspace],
+  sessions: [
+    {
+      workspaceId: 'folder:1',
+      workspaceName: '小小',
+      workspaceKind: 'folder',
+      terminalId: null,
+      title: 'Home',
+      agent: 'pi',
+      state: 'done',
+      stateKnown: true,
+      stateStartedAt: 1796020620000,
+      sessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      orcaSessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      memoryBytes: 268435456,
+      process: 'running',
+      matchedId: null,
+      pairing: 'lease',
+      matchedPid: 23646,
+      matchedPgid: 23646,
+      processNote: '租约精确匹配 pid 23646（pgid 23646）；页签仍在 Orca 中打开',
+      tab: 'open'
+    }
+  ],
+  currentWorkspaceId: 'folder:1',
+  workspacesTruncated: false,
+  failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
+  recentOps: []
+}
+
+// The tab store could not be read: nothing is closed, every control is off and the reason is shown.
+const tabsUnreadable: SessionSnapshot = {
+  workspaces: [rowWorkspace],
+  sessions: [
+    {
+      workspaceId: 'folder:1',
+      workspaceName: '小小',
+      workspaceKind: 'folder',
+      terminalId: null,
+      title: 'Home',
+      agent: 'pi',
+      state: 'done',
+      stateKnown: true,
+      stateStartedAt: 1796020620000,
+      sessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      orcaSessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      memoryBytes: 268435456,
+      process: 'running',
+      matchedId: null,
+      pairing: 'lease',
+      matchedPid: 23646,
+      matchedPgid: 23646,
+      processNote: '租约精确匹配 pid 23646（pgid 23646 · startTime 1795683828000）',
+      tab: 'unknown'
+    }
+  ],
+  currentWorkspaceId: 'folder:1',
+  workspacesTruncated: false,
+  failedWorkspaces: 0,
+  tabsReadable: false,
+  tabsError: '页签表没有返回任何行，无法判断哪些页签还开着',
   recentOps: []
 }
 
@@ -378,6 +467,8 @@ export default defineCheck({
   withId: { storage: rowStorage, requests: { 'sessions.list': withId } },
   piLease: { storage: rowStorage, requests: { 'sessions.list': piLease } },
   stateUnknown: { storage: rowStorage, requests: { 'sessions.list': stateUnknown } },
+  tabOpen: { storage: rowStorage, requests: { 'sessions.list': tabOpen } },
+  tabsUnreadable: { storage: rowStorage, requests: { 'sessions.list': tabsUnreadable } },
   realOpen: {
     storage: {
       showStopped: true,
@@ -400,6 +491,8 @@ export default defineCheck({
         currentWorkspaceId: null,
         workspacesTruncated: false,
         failedWorkspaces: 0,
+        tabsReadable: true,
+        tabsError: null,
         recentOps: []
       }
     }

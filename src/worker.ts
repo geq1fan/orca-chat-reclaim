@@ -39,6 +39,14 @@ import {
   type SignalOps
 } from './sessionProcess'
 import { selectIdle } from './sessions'
+import { tabStateOf, type OpenTabsRead, type TabState } from './tabState'
+
+/**
+ * Used only by the test suite: a panel cannot list the machine's sessions without loading the
+ * plugin as a development plugin, which an agent working on it must not do. Returns the real
+ * snapshot without exposing a close request.
+ */
+const SNAPSHOT_ONLY_HANDLER = 'sessions.snapshotOnly'
 
 /** How many `agents.list` calls are in flight at once. 127 workspaces one by one is slow. */
 const BATCH = 8
@@ -479,6 +487,13 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
     psError = messageOf(error)
   }
 
+  // The tab store is an internal Orca file that may be missing or reshaped after an upgrade; an
+  // unreadable one is a reported state (`unknown`) that disables closing, never a fatal error.
+  const tabsRead = await signalOperations()
+    .listOpenTabs()
+    .catch((error): OpenTabsRead => ({ tabs: null, error: messageOf(error) }))
+  const openTabs = tabsRead.tabs
+
   const [memorySnapshot, ownPgid, rawTitles] = await Promise.all([
     signalOperations()
       .readMemorySnapshot()
@@ -586,7 +601,11 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
         pairing: null,
         matchedPid: null,
         matchedPgid: null,
-        processNote: null
+        processNote: null,
+        tab: tabStateOf(
+          { terminalId: agent.terminalId, sessionId: rowId, orcaSessionId: null },
+          openTabs
+        )
       }
     }
 
@@ -651,7 +670,8 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
       pairing: resolvedProcess.pairing,
       matchedPid: resolvedProcess.matchedPid,
       matchedPgid: resolvedProcess.matchedPgid,
-      processNote: resolvedProcess.processNote
+      processNote: resolvedProcess.processNote,
+      tab: tabStateOf({ terminalId: null, sessionId: rowId, orcaSessionId }, openTabs)
     }
   })
 
@@ -711,7 +731,8 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
       pairing: resolvedProcess.pairing,
       matchedPid: resolvedProcess.matchedPid,
       matchedPgid: resolvedProcess.matchedPgid,
-      processNote
+      processNote,
+      tab: tabStateOf({ terminalId: null, sessionId: agentSessionId, orcaSessionId: agentSessionId }, openTabs)
     })
   }
 
@@ -728,6 +749,8 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
     currentWorkspaceId: context?.workspaceId ?? null,
     workspacesTruncated: listed.truncated,
     failedWorkspaces,
+    tabsReadable: openTabs !== null,
+    tabsError: tabsRead.error,
     recentOps
   }
 }
@@ -861,6 +884,35 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
     )
   }
 
+  // The tab is the last gate and the freshest one: the caller's list may be seconds old, and a tab
+  // reopened in between means the person is looking at this conversation right now.
+  const tabsRead = await signalOperations()
+    .listOpenTabs()
+    .catch((error): OpenTabsRead => ({ tabs: null, error: messageOf(error) }))
+  const tab: TabState = tabStateOf(
+    {
+      terminalId: match.terminalId,
+      sessionId: match.sessionId ?? base.sessionId,
+      orcaSessionId: preloadedRecord?.sessionId ?? base.sessionId
+    },
+    tabsRead.tabs
+  )
+  if (tab !== 'closed') {
+    return finish(
+      {
+        ...base,
+        sessionId,
+        tab,
+        code: tab === 'open' ? 'tab_open' : 'tab_unknown',
+        message:
+          tab === 'open'
+            ? '页签仍在 Orca 中打开，先关闭页签再刷新'
+            : `读不到页签状态：${tabsRead.error ?? '未知原因'}；为避免误关正在查看的会话，已放弃关闭`
+      },
+      title
+    )
+  }
+
   if (match.terminalId) {
     const closed: { ok: boolean; code?: string; message?: string } = dryRun
       ? { ok: true }
@@ -869,6 +921,7 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
       {
         ...base,
         sessionId,
+        tab,
         ok: closed.ok,
         how: 'terminal',
         terminalId: match.terminalId,
@@ -894,27 +947,34 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
     dryRun,
     ops: signalOperations()
   })
-  return finish(outcome, title)
+  return finish({ ...outcome, tab }, title)
 }
 
-async function reclaimIdle(orca: OrcaWorkerApi, workspaceId: string, dryRun: boolean): Promise<ReclaimResult> {
+async function reclaimIdle(orca: OrcaWorkerApi, dryRun: boolean): Promise<ReclaimResult> {
   // Re-read first: the panel's list may be older than what Orca has now, and closing a session
   // that started working again would be the one thing this must never do.
   const snapshot = await readSnapshot(orca, false)
-  const idle = selectIdle(snapshot.sessions, workspaceId)
+  // Every workspace at once: 回收空闲 is not scoped to the focused one.
+  const idle = selectIdle(snapshot.sessions)
   const outcomes: CloseOutcome[] = []
 
   for (const session of idle) {
     const outcome = await closeOne(orca, {
-      workspaceId,
+      workspaceId: session.workspaceId,
       sessionId: session.sessionId ?? session.orcaSessionId,
       terminalId: session.terminalId,
       pid: session.pairing === 'lease' ? session.matchedPid : null,
       dryRun
     })
     outcomes.push(outcome)
-    // One refusal usually means the machine cannot be driven right now; stop rather than firing
-    // the same failed action at every remaining session.
+    // A tab that opened (or a store that went unreadable) between the snapshot and this close says
+    // nothing about the next session: skip this one and keep going.
+    if (!outcome.ok && (outcome.code === 'tab_open' || outcome.code === 'tab_unknown')) {
+      orca.log(`reclaim 跳过 ${session.title}：${outcome.code}`)
+      continue
+    }
+    // Any other refusal usually means the machine cannot be driven right now; stop rather than
+    // firing the same failed action at every remaining session.
     if (!outcome.ok) return { outcomes, stoppedAtFailure: true }
   }
   return { outcomes, stoppedAtFailure: false }
@@ -922,6 +982,7 @@ async function reclaimIdle(orca: OrcaWorkerApi, workspaceId: string, dryRun: boo
 
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('sessions.list', async (input) => readSnapshot(orca, input?.refreshTitles === true))
+  orca.panels.handle(SNAPSHOT_ONLY_HANDLER, async () => readSnapshot(orca, false))
 
   orca.panels.handle('sessions.close', async (input) => {
     const outcome = await closeOne(orca, input)
@@ -929,10 +990,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return outcome
   })
 
-  orca.panels.handle('sessions.reclaim', async ({ workspaceId, dryRun }) => {
-    const result = await reclaimIdle(orca, workspaceId, dryRun === true)
+  orca.panels.handle('sessions.reclaim', async ({ dryRun }) => {
+    const result = await reclaimIdle(orca, dryRun === true)
     const closed = result.outcomes.filter((outcome) => outcome.ok).length
-    orca.log(`reclaimed ${closed}/${result.outcomes.length} in ${workspaceId}`)
+    const skipped = result.outcomes.filter(
+      (outcome) => outcome.code === 'tab_open' || outcome.code === 'tab_unknown'
+    ).length
+    orca.log(`reclaimed ${closed}/${result.outcomes.length} across all workspaces (${skipped} skipped)`)
     return result
   })
 }

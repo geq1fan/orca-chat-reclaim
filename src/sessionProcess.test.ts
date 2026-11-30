@@ -89,6 +89,7 @@ function fakeOps(options: {
     },
     listProcesses: async () => options.table ?? '',
     readMemorySnapshot: async () => null,
+    listOpenTabs: async () => ({ tabs: { agentSessionIds: new Set(), terminalIds: new Set() }, error: null }),
     signalGroup: (pgid) => {
       signalled.push(pgid)
     },

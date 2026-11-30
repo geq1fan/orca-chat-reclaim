@@ -1,6 +1,6 @@
 # 会话资源（chat-reclaim）
 
-Orca 的「资源管理器」能看清每个 bot/工作区占了多少内存，却没有关闭会话的按钮；关掉页签也不会结束会话进程。这个本地插件在右侧栏与 Orca 资源管理器保持 1:1 同步，列出全部工作区的活跃与历史 agent 会话，并精确关闭空闲（`done`）会话：带终端的走终端 API，chat 会话直接读取 Orca 会话数据库的权威租约（`lease`）并在 `ps` 中核验启动时间（`lstart`）后向进程组发 SIGTERM。官方补上这个能力后可以直接停用。
+Orca 的「资源管理器」能看清每个 bot/工作区占了多少内存，却没有关闭会话的按钮；关掉页签也不会结束会话进程。这个本地插件在右侧栏与 Orca 资源管理器保持 1:1 同步，列出全部工作区的活跃与历史 agent 会话，并精确关闭空闲（`done`）**且页签已在 Orca 里关掉**的会话：带终端的走终端 API，chat 会话直接读取 Orca 会话数据库的权威租约（`lease`）并在 `ps` 中核验启动时间（`lstart`）后向进程组发 SIGTERM。官方补上这个能力后可以直接停用。
 
 ## 面板做什么
 
@@ -13,9 +13,11 @@ Orca 的「资源管理器」能看清每个 bot/工作区占了多少内存，�
   - `claimStatus === 'released'` 且 `ownerProcess === null` 且 `!unreconciled`：再交叉核验命令行 `--resume=`/`--session-id=` 与 `diagnostics.memory`；均无活跃进程 → 确认标为 **未运行**（`stopped`），并附带退出原因（如 `exit-observed`）；不再把已退出会话误判为「无法判定」。
   - `reserved` / `conflicted` / `unreconciled` / 远端宿主机 / 数据库不可读或未命中时才标 **无法判定**（`unknown`），并在「关闭」按钮悬浮提示写明具体原因。
   - 若某活跃会话仅出现在 `diagnostics.memory` 而 `agents.list` 未回报其状态，则标记 `stateKnown: false`（显示「状态未知」），禁用关闭按钮并提示「未从 Orca 获取到会话空闲状态，暂不可关闭」，也不会进入「回收空闲」队列。
-- 每行一个「关闭」按钮，两步确认：点「关闭」后变成「确认关闭」，再点才真的关。**只有 `stateKnown && state === 'done'` 且匹配到进程（或带终端）的会话能点**；运行中 / 待确认 / 等待中、状态未知、无法判定、未运行都置灰，并通过悬浮提示说明原因。
+- **页签门禁**：每次刷新都会读一次 Orca 当前打开着哪些页签（见下节）。会话仍有一个页签开着 → 行上出现 `页签打开` 徽章；页签状态读不到 → `页签未知`。**只有页签已经在 Orca 里关掉的会话才能关闭或回收**，其余行上的「关闭」按钮置灰，悬浮提示写明「页签仍在 Orca 中打开，先在 Orca 里关掉它的页签，再点刷新」或「页签状态不可读」。
+- 每行一个「关闭」按钮，两步确认：点「关闭」后变成「确认关闭」，再点才真的关。**只有 `stateKnown && state === 'done'`、匹配到进程（或带终端）、且页签已关的会话能点**；运行中 / 待确认 / 等待中、状态未知、无法判定、未运行、页签打开、页签未知都置灰，并通过悬浮提示说明原因。
 - 每次点击的结果都落在那一行里：成功显示「已关闭」，失败显示「关闭失败：<原因>」，同时顶部还有一条带错误码的提示，最近的记录进「最近操作」。
-- 顶部「刷新」重新读取全部工作区；「回收空闲 (n)」一次关闭**当前工作区**里状态为 `done`（且 `stateKnown`）、带终端或已核验进程的会话，先列出将关闭哪几条，确认后才逐条执行。正在跑的（`working`）或状态未知的永远不会被回收。
+- 页签存储读不到时（文件不在、`authority` 不是 `sqlite`、表或字段变了、`sqlite3` 报错），顶部出现一条 warning 横幅「页签状态不可读：<原因>。为避免误关正在查看的会话，关闭与回收已停用。」，此时所有「关闭」与「回收空闲」按钮一起置灰——宁可什么都不做，也不猜哪些页签已经关了。
+- 顶部「刷新」重新读取全部工作区（页签状态也随这一次读取更新，所以它是刷新时的快照）；「回收空闲 (n)」一次关闭**所有工作区**里状态为 `done`（且 `stateKnown`）、带终端或已核验进程、**页签已关**的会话：确认框先按工作区列出将关闭哪几条（每个工作区最多三个标题，其余写「等 N 个」），确认后才逐条执行。正在跑的（`working`）、状态未知的、页签还开着的永远不会被回收；其中某一条在真正关闭前页签又打开了，只跳过这一条，其余继续。
 - 底部「最近操作」可展开：每次关闭的目标 pid / pgid / uuid / 标题、成功或失败和原因，最多 50 条（存在 `orca.storage`）。
 - 关闭失败会显示 Orca 或系统返回的原始错误码和消息，不会静默跳过。
 
@@ -29,9 +31,23 @@ chat 标题按如下优先级解析，保证与 Orca 资源管理器一致，且
 4. 规范 Orca `sessionId`（或非路径的 `matchedId` / `rowId`）前 8 位：`会话 <id8>`；
 5. 若无非路径 id，则显示 **未命名会话**。
 
+## 页签状态从哪来
+
+Orca 把每个工作区打开着的页签持久化在**当前 profile** 的状态库里，插件只读，不写：
+
+1. `~/Library/Application Support/orca/orca-profile-index.json` → `activeProfileId`；
+2. `~/Library/Application Support/orca/profiles/<activeProfileId>/profile-state.db.authority` 内容 trim 后必须等于 `sqlite`；
+3. `profile-state.db` 的 `profile_state_document_parts` 表里 `domain='workspaceSession'` 且 `part_key like '["unifiedTabs",%'` 的行：`part_key` 是该工作区的 `["unifiedTabs","<worktreeId>"]`，`payload` 是它当前打开着的页签数组（可能是空数组）。
+
+页签对象的 `contentType` 决定怎么匹配会话：`agent-session` 的 `entityId` 是 Orca sessionId（与 `agents.list` 的 `sessionId`、`agent_session_records.session_id` 同一体系），`terminal` 的 `entityId` 是与 `agents.list` 的 `terminalId` 对应的终端 id。会话 id 不在任何工作区的页签数组里 = 页签已关。`groupId` 为 `headless-terminals:<worktreeId>` 只表示该工作区没有自定义分组，不是隐藏标记，一律按打开处理。
+
+不用 `profile_state_documents` 表的 workspaceSession：那是迁移前的旧快照，实测落后一小时；parts 表才是实时写入的。
+
+这是 Orca 的内部存储而不是公开 API，表名或字段可能随版本变化，Orca 自己也是异步写库（秒级以内）。所以任何一步失败都返回 `unknown` 并停用关闭，而不是当成「都没开」。
+
 ## 关闭是怎么实现的
 
-任何一次关闭都先重新读一次该工作区的 `agents.list`：会话不在了（通过 `sessionId` 与 `SessionRecord` 别名匹配）就报「已经不在了」，状态不是 `done` 就拒绝，然后再按会话形态选路径。
+任何一次关闭都先重新读一次该工作区的 `agents.list`：会话不在了（通过 `sessionId` 与 `SessionRecord` 别名匹配）就报「已经不在了」，状态不是 `done` 就拒绝；**随后再读一次页签存储**，用这一行的 id 当场重算页签状态：还开着就报 `tab_open` 拒绝（面板的列表可能是几秒前的，这期间你可能刚打开了那个页签），读不到就报 `tab_unknown` 拒绝。只有页签确实已关才往下走，再按会话形态选路径；干跑也走这两步并在返回里带上 `tab`。
 
 **带终端的会话**（`terminalId` 不为空）走 Orca 自己的路径：
 
@@ -61,7 +77,7 @@ chat 标题按如下优先级解析，保证与 Orca 资源管理器一致，且
 | `agent:read` | `agents.list`，以及接收 agent 状态事件 |
 | `terminal:send` | `terminal.close` |
 
-`execution` 是 `trusted-worker`：插件有自己的 Node worker，代码在你本机、你的账号下运行；SIGTERM 由这个 worker 发出。调用 `orca diagnostics memory --json` 复用已有 worker CLI 权限，不新增任何 capability。
+`execution` 是 `trusted-worker`：插件有自己的 Node worker，代码在你本机、你的账号下运行；SIGTERM 由这个 worker 发出。调用 `orca diagnostics memory --json` 复用已有 worker CLI 权限，不新增任何 capability；读页签状态只是多读一个本机文件（`profile-state.db`，用 `sqlite3 -readonly`），也不需要新 capability。
 
 ## 启用
 
@@ -97,8 +113,8 @@ Orca 自带「关闭会话」之后，这个插件就没有存在意义了：
 orca plugin types .             # 生成类型声明到 .orca/types
 npx tsc -p .                    # TypeScript 严格类型检查
 orca plugin validate . --json   # 清单与 host 方法校验
-orca plugin check . --json      # 多场景渲染校验（real、withId、piLease、stateUnknown、realOpen、empty、failed）
-orca plugin test . --json       # node:test：租约/lstart 解析、筛选、状态闸门、worker 合并与关闭、面板交互
+orca plugin check . --json      # 多场景渲染校验（real、withId、piLease、stateUnknown、tabOpen、tabsUnreadable、realOpen、empty、failed）
+orca plugin test . --json       # node:test：租约/lstart 解析、页签解析、筛选、状态与页签闸门、worker 合并与关闭、面板交互；外加一条读本机 profile-state.db 的对照（只读，页签解析结果必须与直接 SQL 查询一致）
 orca plugin shot . --scenario realOpen --panel chat-reclaim --json   # 用真实快照渲染一张 PNG（需隐藏 Orca 窗口）
 ```
 
@@ -108,14 +124,15 @@ orca plugin shot . --scenario realOpen --panel chat-reclaim --json   # 用真实
 orca plugin dev request . sessions.close --data '{"workspaceId":"<id>","sessionId":"<uuid>","dryRun":true}' --json
 ```
 
-返回里带 `pid` / `pgid` / `parentArgs`（及命令行 id 时的 `sessionUuid`），可以核对父进程确实是 `orca-provider-exec`。
+返回里带 `pid` / `pgid` / `parentArgs`（及命令行 id 时的 `sessionUuid`）和复查过的 `tab`，可以核对父进程确实是 `orca-provider-exec`、页签确实已关。
 
 文件：
 
 - `orca-plugin.json` 清单
 - `src/protocol.ts` 面板 ↔ worker 的请求契约
 - `src/worker.ts` 合并 `diagnostics.memory` 与工作区列表、基于租约解析状态、选择关闭路径、写操作记录
-- `src/sessions.ts` 纯函数：`selectDone`（空闲统计）、`selectIdle`（仅包含 `stateKnown` 的可回收筛选）、`groupSessions`（分组，当前工作区最前）
+- `src/sessions.ts` 纯函数：`selectDone`（单工作区空闲统计）、`isClosable`（状态/进程/句柄门禁）、`selectIdle`（全工作区、页签已关的可回收筛选）、`groupSessions`（分组，当前工作区最前）
+- `src/tabState.ts` 页签存储的解析：profile/authority → 库路径、`unifiedTabs` parts 行 → `OpenTabs`、按会话算 `open` / `closed` / `unknown`
 - `src/sessionProcess.ts` `diagnostics.memory` 解析、`stopSessionByLease` 与命令行 id 兜底关闭编排（注入 `SignalOps`）
 - `src/processTable.ts` 解析 `LC_ALL=C ps ... lstart`、按 `orca-provider-exec` 归类、租约 pid + 启动时间容差核验与安全门禁
 - `src/sessionRecord.ts` 解析 `agent_session_records` 租约与链字段、优先级查找与工作区收窄、标题别名
@@ -124,6 +141,7 @@ orca plugin dev request . sessions.close --data '{"workspaceId":"<id>","sessionI
 - `src/labels.ts` 状态文案、标题截断、路径识别与内存格式化
 - `src/node.d.ts` worker 用到的三个 Node 模块的最小类型声明（插件无依赖）
 - `src/panel.tsx` 组件面板
+- `src/machineSnapshot.test.ts` 唯一一条读本机的测试：真实 worker ops 读 `profile-state.db`，与直接 SQL 查询逐 tab 对照（不读页面、不碰进程）
 - `src/*.test.ts(x)`、`src/panel.check.ts` 测试与 check 场景
 
 ## 已知限制
@@ -133,6 +151,8 @@ orca plugin dev request . sessions.close --data '{"workspaceId":"<id>","sessionI
 - 租约处于 `reserved`、`conflicted`、`unreconciled` 或启动时间超过 ±2000ms 容差时，统一标为 `无法判定` 并在按钮悬浮提示写出原因，不会盲杀。
 - 仅在 `orca diagnostics memory` 出现而 `agents.list` 未回报状态的活跃会话，会保留在列表以与资源管理器对齐，但标为「状态未知」并禁止关闭或批量回收。
 - SIGTERM 后 5 秒仍在就报失败，不自动升级 SIGKILL。
-- 只关 `stateKnown && state === 'done'` 的会话，没有自动关闭；任何关闭都来自你点两次按钮。
+- 只关 `stateKnown && state === 'done'` 且页签已关的会话，没有自动关闭；任何关闭都来自你点两次按钮。
+- 页签状态来自 Orca 的内部存储（`profile-state.db` 的 `profile_state_document_parts`），不是公开 API：表名、字段或 authority 方式变了就读不到，插件会显示「页签状态不可读」并停用关闭，等适配后再用。Orca 写库是异步的，面板上的页签状态是**刷新时的快照**，所以关闭前还会再读一次。
+- 页签判定只认「会话 id 在某个工作区的打开页签里」：如果 Orca 换了 id 体系（例如某个 agent 的页签 `entityId` 不再等于会话 id），那个会话会被当成页签已关——这类变化和租约一样属于要跟着 Orca 版本适配的部分。
 - `terminal.focus` 是 desktop-only，浏览器客户端里带终端的会话会失败并显示 `not_focused` / `not_permitted`。
 - 面板每次读取都会问一遍全部工作区；某个工作区被拒绝或读取失败时，面板顶部会给出数量提示。

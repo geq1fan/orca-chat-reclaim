@@ -10,6 +10,7 @@ import {
   type PsRow
 } from './processTable'
 import { findSessionRecord, sessionCandidates, type SessionRecord } from './sessionRecord'
+import type { OpenTabsRead } from './tabState'
 
 export type MemoryChat = {
   agentSessionId: string
@@ -128,6 +129,8 @@ export type SignalOps = {
   listProcesses(): Promise<string>
   /** `orca diagnostics memory --json` snapshot, or null if unavailable. */
   readMemorySnapshot(): Promise<MemorySnapshot | null>
+  /** The active profile's open tabs; `tabs: null` plus a reason when they cannot be read. */
+  listOpenTabs(): Promise<OpenTabsRead>
   /** SIGTERM to the whole process group. */
   signalGroup(pgid: number): void
   isAlive(pid: number): boolean

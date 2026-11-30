@@ -35,6 +35,7 @@ function row(overrides: Partial<SessionRow>): SessionRow {
     matchedPid: null,
     matchedPgid: null,
     processNote: null,
+    tab: 'closed',
     ...overrides
   }
 }
@@ -91,10 +92,12 @@ const snapshot: SessionSnapshot = {
   currentWorkspaceId: 'w1',
   workspacesTruncated: false,
   failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
   recentOps: []
 }
 
-test('groups sessions by workspace and counts the idle ones of the focused workspace', async () => {
+test('groups sessions by workspace and counts the idle ones across all workspaces', async () => {
   view = await mount(panel, {
     host: mockHost({ storage: stored(['w1', 'w2']), requests: { 'sessions.list': () => snapshot } })
   })
@@ -102,8 +105,8 @@ test('groups sessions by workspace and counts the idle ones of the focused works
   assert.ok(view.find({ text: '工作区一' }))
   assert.ok(view.find({ text: '工作区二' }))
   assert.ok(view.find({ text: 'Claude 三' }))
-  assert.ok(view.find({ text: /空闲 1 个 · 可回收 1 个/ }))
-  assert.ok(view.find({ role: 'button', text: '回收空闲 (1)' }))
+  assert.ok(view.find({ text: /空闲 2 个 · 页签已关可回收 2 个/ }))
+  assert.ok(view.find({ role: 'button', text: '回收空闲 (2)' }))
   // Only the finished session's close button is enabled; the working one is disabled.
   assert.deepEqual(
     view.findAll({ role: 'button', text: '关闭' }).map((button) => button.disabled),
@@ -134,6 +137,8 @@ test('a done chat with a lease-matched process passes its pid on close', async (
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -152,7 +157,7 @@ test('a done chat with a lease-matched process passes its pid on close', async (
   assert.ok(view.find({ text: '会话 39e65ad8 · pid 900' }))
   assert.ok(view.find({ role: 'button', text: '关闭' }))
   assert.equal(view.find({ text: '无法关闭' }), null)
-  assert.ok(view.find({ text: /空闲 1 个 · 可回收 1 个/ }))
+  assert.ok(view.find({ text: /空闲 1 个 · 页签已关可回收 1 个/ }))
 
   await view.press({ role: 'button', text: '关闭' })
   assert.deepEqual(closed, [])
@@ -170,6 +175,8 @@ test('a done session with no terminal and no session id cannot be closed', async
     currentWorkspaceId: 'w1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -177,7 +184,7 @@ test('a done session with no terminal and no session id cannot be closed', async
   })
 
   assert.equal(view.find({ role: 'button', text: '未运行' })?.disabled, true)
-  assert.ok(view.find({ text: /空闲 1 个 · 可回收 0 个/ }))
+  assert.ok(view.find({ text: /空闲 1 个 · 页签已关可回收 0 个/ }))
   assert.deepEqual(view.errors, [])
 })
 
@@ -209,17 +216,17 @@ test('closes a session only after the second press', async () => {
   assert.deepEqual(view.refusals, [])
 })
 
-test('reclaim asks for the focused workspace and reports the count before closing', async () => {
+test('reclaim covers every workspace and lists them before closing', async () => {
   const reclaimed: string[] = []
   view = await mount(panel, {
     host: mockHost({
       storage: stored(['w1', 'w2']),
       requests: {
         'sessions.list': () => snapshot,
-        'sessions.reclaim': ({ workspaceId }) => {
-          reclaimed.push(workspaceId)
+        'sessions.reclaim': () => {
+          reclaimed.push('all')
           return {
-            outcomes: [ok({ workspaceId, terminalId: 't1' })],
+            outcomes: [ok({ workspaceId: 'w1', terminalId: 't1' })],
             stoppedAtFailure: false
           }
         }
@@ -227,13 +234,92 @@ test('reclaim asks for the focused workspace and reports the count before closin
     })
   })
 
-  await view.press({ role: 'button', text: '回收空闲 (1)' })
+  await view.press({ role: 'button', text: '回收空闲 (2)' })
   assert.deepEqual(reclaimed, [])
-  assert.ok(view.find({ text: /将关闭当前工作区「工作区一」里 1 个会话/ }))
+  assert.ok(view.find({ text: /将关闭全部工作区里 2 个页签已关的空闲会话（共 2 个工作区）/ }))
+  assert.ok(view.find({ text: /「工作区一」 「Claude 一」/ }))
+  assert.ok(view.find({ text: /「工作区二」 「Claude 三」/ }))
 
-  await view.press({ role: 'button', text: '确认关闭 1 个' })
-  assert.deepEqual(reclaimed, ['w1'])
+  await view.press({ role: 'button', text: '确认关闭 2 个' })
+  assert.deepEqual(reclaimed, ['all'])
   assert.ok(view.find({ text: '回收完成：已关闭 1 个空闲会话。' }))
+})
+
+const oneRow: SessionSnapshot = {
+  workspaces: [{ id: 'folder:1', name: '小小', kind: 'folder', path: null, terminalCount: 0 }],
+  sessions: [
+    row({
+      workspaceId: 'folder:1',
+      workspaceName: '小小',
+      workspaceKind: 'folder',
+      terminalId: null,
+      title: 'Home',
+      sessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      orcaSessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+      process: 'running',
+      pairing: 'lease',
+      matchedPid: 23646,
+      matchedPgid: 23646,
+      tab: 'open'
+    })
+  ],
+  currentWorkspaceId: 'folder:1',
+  workspacesTruncated: false,
+  failedWorkspaces: 0,
+  tabsReadable: true,
+  tabsError: null,
+  recentOps: []
+}
+
+test('a row whose tab is still open shows the badge, greys close, and stays out of reclaim', async () => {
+  view = await mount(panel, {
+    host: mockHost({ storage: stored(['folder:1'], true), requests: { 'sessions.list': () => oneRow } })
+  })
+
+  assert.ok(view.find({ text: '页签打开' }))
+  const btn = view.find({ role: 'button', text: '页签打开' })
+  assert.equal(btn?.disabled, true)
+  assert.equal(btn?.props.tooltip, '页签仍在 Orca 中打开，先在 Orca 里关掉它的页签，再点刷新')
+  assert.ok(view.find({ text: /页签已关可回收 0 个/ }))
+  assert.equal(view.find({ role: 'button', text: '回收空闲' })?.disabled, true)
+  assert.deepEqual(view.errors, [])
+})
+
+test('an unreadable tab store shows the banner and disables every close and reclaim', async () => {
+  const unreadable: SessionSnapshot = {
+    ...oneRow,
+    sessions: [
+      row({
+        workspaceId: 'folder:1',
+        workspaceName: '小小',
+        workspaceKind: 'folder',
+        terminalId: null,
+        title: 'Home',
+        sessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+        orcaSessionId: '0039c0b8-1f6a-4b0e-a5fc-70a1a4b9d3ee',
+        process: 'running',
+        pairing: 'lease',
+        matchedPid: 23646,
+        matchedPgid: 23646,
+        tab: 'unknown'
+      })
+    ],
+    tabsReadable: false,
+    tabsError: '页签表没有返回任何行，无法判断哪些页签还开着'
+  }
+  view = await mount(panel, {
+    host: mockHost({ storage: stored(['folder:1'], true), requests: { 'sessions.list': () => unreadable } })
+  })
+
+  assert.ok(
+    view.find({
+      text: /页签状态不可读：页签表没有返回任何行，无法判断哪些页签还开着。为避免误关正在查看的会话，关闭与回收已停用。/
+    })
+  )
+  assert.ok(view.find({ text: '页签未知' }))
+  assert.equal(view.find({ role: 'button', text: '页签未知' })?.disabled, true)
+  assert.equal(view.find({ role: 'button', text: '回收空闲' })?.disabled, true)
+  assert.deepEqual(view.errors, [])
 })
 
 test('shows the host error when a close is refused', async () => {
@@ -304,6 +390,8 @@ test('a done chat whose process is unknown is greyed and shows its reason in too
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -341,6 +429,8 @@ test('a pi row with a .jsonl path never slices /Users/z and formats memoryBytes 
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -382,6 +472,8 @@ test('a stateKnown=false memory-only row disables close with explicit tooltip an
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -393,7 +485,7 @@ test('a stateKnown=false memory-only row disables close with explicit tooltip an
   const btn = view.find({ role: 'button', text: '状态未知' })
   assert.equal(btn?.disabled, true)
   assert.equal(btn?.props.tooltip, '未从 Orca 获取到会话空闲状态，暂不可关闭')
-  assert.ok(view.find({ text: /空闲 0 个 · 可回收 0 个/ }))
+  assert.ok(view.find({ text: /空闲 0 个 · 页签已关可回收 0 个/ }))
   assert.equal(view.find({ role: 'button', text: '回收空闲' })?.disabled, true)
   assert.deepEqual(view.errors, [])
 })
@@ -463,6 +555,8 @@ test('a claude row and a pi lease row draw the same fields in the same order', a
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -544,6 +638,8 @@ test('shows the chat title above the session id, truncating a long one', async (
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -586,6 +682,8 @@ test('a chat with a live process reads 空闲, and every finished one is reclaim
     currentWorkspaceId: 'folder:1',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -596,14 +694,14 @@ test('a chat with a live process reads 空闲, and every finished one is reclaim
   assert.ok(view.find({ role: 'button', text: '回收空闲 (2)' }))
 
   await view.press({ role: 'button', text: '回收空闲 (2)' })
-  assert.ok(
-    view.find({ text: /将关闭当前工作区「小小」里 2 个会话：「Took over 错题本三期」「每日记忆维护 run 5」/ })
-  )
+  assert.ok(view.find({ text: /「小小」 「Took over 错题本三期」「每日记忆维护 run 5」/ }))
   assert.deepEqual(view.errors, [])
 })
 
 const mixed: SessionSnapshot = {
   workspaces: [{ id: 'folder:9', name: '小小', kind: 'folder', path: null, terminalCount: 0 }],
+  tabsReadable: true,
+  tabsError: null,
   sessions: [
     row({
       workspaceId: 'folder:9',
@@ -702,6 +800,8 @@ test('workspaces with only unmatched sessions stay hidden until 显示无进程 
     currentWorkspaceId: 'w-active',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
@@ -735,6 +835,8 @@ test('shows an actionable empty state when all sessions are stopped and hidden',
     currentWorkspaceId: 'w-stopped',
     workspacesTruncated: false,
     failedWorkspaces: 0,
+    tabsReadable: true,
+    tabsError: null,
     recentOps: []
   }
   view = await mount(panel, {
