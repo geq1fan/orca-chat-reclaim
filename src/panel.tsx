@@ -27,7 +27,15 @@ import {
 } from 'orca'
 import { AGENT_STATE_LABEL, formatMemory, isFilePath, truncateTitle } from './labels'
 import type { OpRecord, SessionRow, SessionSnapshot } from './protocol'
-import { groupSessions, isRunning, selectDone, selectIdle, type SessionGroup } from './sessions'
+import {
+  describeReclaim,
+  groupSessions,
+  isClosable,
+  isRunning,
+  selectDone,
+  selectIdle,
+  type SessionGroup
+} from './sessions'
 
 /** What the worker last reported; null until the first answer arrives. */
 const snapshot = atom<SessionSnapshot | null>('snapshot', null)
@@ -127,12 +135,9 @@ function rowKey(row: SessionRow): string {
 }
 
 function canClose(row: SessionRow): boolean {
-  if (!row.stateKnown) return false
-  if (row.state !== 'done') return false
-  if (row.terminalId !== null) return true
-  if (row.sessionId === null && row.orcaSessionId === null) return false
-  // Only a verified running process can be signalled; `unknown` must not make the button promise a close.
-  return row.process === 'running'
+  if (!isClosable(row)) return false
+  // The tab is the gate: a session still open in Orca is something a person is looking at.
+  return row.tab === 'closed'
 }
 
 function setRowResult(key: string, result: { ok: boolean; text: string }): void {
@@ -160,6 +165,10 @@ async function closeSession(row: SessionRow): Promise<void> {
       {
         workspaceId: row.workspaceId,
         sessionId: row.sessionId ?? row.orcaSessionId,
+        // Same inputs reclaim passes: the canonical id and the workspace path narrow the record
+        // lookup, so a single-row close resolves the session exactly like a batch one.
+        orcaSessionId: row.orcaSessionId,
+        workspacePath: row.workspacePath,
         terminalId: row.terminalId,
         pid: row.pairing === 'lease' ? row.matchedPid : null
       },
@@ -184,12 +193,12 @@ async function closeSession(row: SessionRow): Promise<void> {
   }
 }
 
-async function reclaimIdle(workspaceId: string): Promise<void> {
+async function reclaimIdle(): Promise<void> {
   set(reclaiming, true)
   set(actionError, null)
   set(notice, null)
   try {
-    const result = await plugin.request('sessions.reclaim', { workspaceId }, { timeoutMs: 120000 })
+    const result = await plugin.request('sessions.reclaim', {}, { timeoutMs: 120000 })
     const closed = result.outcomes.filter((outcome) => outcome.ok).length
     const failed = result.outcomes.find((outcome) => !outcome.ok)
     const currentSessions = read(snapshot)?.sessions ?? []
@@ -249,13 +258,17 @@ function renderRow(row: SessionRow): OrcaNode {
   const closeable = canClose(row)
   /** Why the row is not a close target, when it is not. */
   const unavailable =
-    row.process === 'stopped'
-      ? '未运行'
-      : row.process === 'unknown'
-        ? '无法判定'
-        : !row.stateKnown
-          ? '状态未知'
-          : null
+    row.tab === 'open'
+      ? '页签打开'
+      : row.tab === 'unknown'
+        ? '页签未知'
+        : row.process === 'stopped'
+          ? '未运行'
+          : row.process === 'unknown'
+            ? '无法判定'
+            : !row.stateKnown
+              ? '状态未知'
+              : null
   // Every row draws the same slots, in the same order: title / badge, agent, duration, handle.
   const identity = identityLabel(row)
   const lastResult = read(rowResults)[key]
@@ -265,7 +278,11 @@ function renderRow(row: SessionRow): OrcaNode {
   const closeAction = row.terminalId !== null ? '将关闭关联终端，无法撤销' : '将向进程组发 SIGTERM，无法撤销'
   const closeTooltip = row.processNote !== null ? `${closeAction}；${row.processNote}` : closeAction
   const disabledTooltip =
-    row.process === 'unknown'
+    row.tab === 'open'
+      ? '页签仍在 Orca 中打开，先在 Orca 里关掉它的页签，再点刷新'
+      : row.tab === 'unknown'
+        ? '页签状态不可读，先在 Orca 里关掉它的页签，再点刷新；页签状态是刷新时的快照'
+        : row.process === 'unknown'
       ? (row.processNote ?? '没有进程命中这个会话，无法判定它是否还在跑；先刷新确认')
       : row.process === 'stopped'
         ? (row.processNote ?? '这个会话没有活跃进程（未运行）')
@@ -286,6 +303,11 @@ function renderRow(row: SessionRow): OrcaNode {
           </Text>
           <Row gap="xs" align="center">
             <Badge tone={state.tone}>{state.label}</Badge>
+            {row.tab === 'open' ? (
+              <Badge tone="warning">页签打开</Badge>
+            ) : row.tab === 'unknown' ? (
+              <Badge tone="warning">页签未知</Badge>
+            ) : null}
             <Text muted size="xs" truncate>
               {row.agent}
             </Text>
@@ -493,10 +515,14 @@ export default function Panel(): OrcaNode {
   const isLoading = read(loading)
   const isStale = read(stale)
   const currentWorkspaceId = view?.currentWorkspaceId ?? null
-  const currentWorkspace = view?.workspaces.find((workspace) => workspace.id === currentWorkspaceId)
-  const idle =
-    view && currentWorkspaceId ? selectIdle(view.sessions, currentWorkspaceId) : []
-  const idleAll = view && currentWorkspaceId ? selectDone(view.sessions, currentWorkspaceId) : []
+  // 回收空闲 is about the whole machine, not the focused workspace: every idle session anywhere.
+  const idle = view ? selectIdle(view.sessions) : []
+  const tabsReadable = view === null ? true : view.tabsReadable
+  const doneCount = view ? selectDone(view.sessions).length : 0
+  const tabOpenBlocked = view
+    ? view.sessions.filter((session) => isClosable(session) && session.tab === 'open').length
+    : 0
+  const plan = describeReclaim(idle)
   const showStoppedRows = read(showStopped)
   const expandedByWorkspace = read(expandedGroups)
   const runningCount = view ? view.sessions.filter(isRunning).length : 0
@@ -529,7 +555,11 @@ export default function Panel(): OrcaNode {
             size="sm"
             variant="ghost"
             tone={isStale ? 'warning' : 'neutral'}
-            tooltip={isStale ? '有会话状态变化，点这里重新读取' : '重新读取所有工作区的会话'}
+            tooltip={
+              isStale
+                ? '有会话状态变化，点这里重新读取'
+                : '重新读取所有工作区的会话；页签状态是刷新时的快照'
+            }
             disabled={isLoading}
             onPress={() => void refresh(true)}
           />
@@ -537,7 +567,12 @@ export default function Panel(): OrcaNode {
             size="sm"
             variant="outline"
             tone={idle.length > 0 ? 'danger' : 'neutral'}
-            disabled={isReclaiming || idle.length === 0}
+            disabled={isReclaiming || idle.length === 0 || !tabsReadable}
+            tooltip={
+              !tabsReadable
+                ? '页签状态不可读，回收已停用'
+                : '关闭所有工作区里页签已关的空闲会话；页签状态是刷新时的快照'
+            }
             onPress={() => {
               set(actionError, null)
               set(notice, null)
@@ -553,17 +588,25 @@ export default function Panel(): OrcaNode {
         <Box background="card" border radius="md" padding="sm" direction="column" gap="xs">
           <Row justify="between" align="center" gap="sm">
             <Text muted size="xs">
-              当前工作区
+              全部工作区
             </Text>
             <Box shrink={false}>
               <Text size="xs" muted={idle.length === 0} weight={idle.length > 0 ? 'medium' : 'regular'}>
-                {`空闲 ${idleAll.length} 个 · 可回收 ${idle.length} 个`}
+                {`空闲 ${doneCount} 个 · 页签已关可回收 ${idle.length} 个`}
               </Text>
             </Box>
           </Row>
           <Text size="sm" weight="semibold" truncate>
-            {currentWorkspace?.name ?? '未选中'}
+            {`${view.workspaces.length} 个工作区 · 当前「${view.workspaces.find((workspace) => workspace.id === currentWorkspaceId)?.name ?? '未选中'}」`}
           </Text>
+          <Text muted size="xs">
+            页签状态是刷新时的快照。
+          </Text>
+          {tabOpenBlocked > 0 ? (
+            <Text muted size="xs">
+              {`另有 ${tabOpenBlocked} 个空闲会话的页签还开着，先在 Orca 里关掉页签才会进入回收。`}
+            </Text>
+          ) : null}
           {isStale ? (
             <Text tone="warning" size="xs">
               有新状态变化，刷新后再回收
@@ -575,16 +618,18 @@ export default function Panel(): OrcaNode {
       {isAsking ? (
         <Callout tone="warning" title="确认回收空闲会话">
           <Stack gap="sm">
-            <Text size="sm">
-              {idle.length === 0 || currentWorkspaceId === null
-                ? idleAll.length > 0
-                  ? `当前工作区有 ${idleAll.length} 个 done 会话，但它们都没有可关闭的进程（没有终端，也没有命中进程）。`
-                  : '当前工作区没有状态为 done 的会话，无需回收。'
-                : `将关闭当前工作区「${currentWorkspace?.name ?? currentWorkspaceId}」里 ${idle.length} 个会话：${idle
-                    .slice(0, 3)
-                    .map((session) => `「${truncateTitle(session.title, 20)}」`)
-                    .join('')}${idle.length > 3 ? ` 等 ${idle.length} 个` : ''}。带终端的走 terminal.close，chat 会话按会话租约与进程启动时间核验后向进程组发 SIGTERM，进程会随之结束，无法撤销。`}
-            </Text>
+            <Stack gap="xs">
+              <Text size="sm">{plan.headline}</Text>
+              {idle.length > 0 ? (
+                <Box direction="column" gap="xs">
+                  {plan.groups.map((group, index) => (
+                    <Text key={index} muted size="xs">
+                      {group.text}
+                    </Text>
+                  ))}
+                </Box>
+              ) : null}
+            </Stack>
             {isStale ? (
               <Text muted size="xs">
                 之后又有会话状态变化，实际关闭数量以执行结果为准。
@@ -595,9 +640,10 @@ export default function Panel(): OrcaNode {
                 size="sm"
                 variant="solid"
                 tone="danger"
-                disabled={isReclaiming || idle.length === 0 || currentWorkspaceId === null}
+                disabled={isReclaiming || idle.length === 0 || !tabsReadable}
+                tooltip={tabsReadable ? undefined : '页签状态不可读，回收已停用'}
                 onPress={() => {
-                  if (currentWorkspaceId !== null) void reclaimIdle(currentWorkspaceId)
+                  void reclaimIdle()
                 }}
               >
                 {isReclaiming ? '正在关闭…' : `确认关闭 ${idle.length} 个`}
@@ -610,6 +656,13 @@ export default function Panel(): OrcaNode {
         </Callout>
       ) : null}
 
+      {view !== null && !view.tabsReadable ? (
+        <Callout tone="warning" title="页签状态不可读">
+          <Text size="sm">
+            {`页签状态不可读：${view.tabsError ?? '未知原因'}。为避免误关正在查看的会话，关闭与回收已停用。`}
+          </Text>
+        </Callout>
+      ) : null}
       {read(loadError) ? (
         <Callout tone="danger" title="读取失败">
           <Text size="sm">{read(loadError)}</Text>

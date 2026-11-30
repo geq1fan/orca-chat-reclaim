@@ -140,6 +140,14 @@ function fakeOps(
     records?: SessionRecord[]
     recordsError?: string
     memory?: MemorySnapshot | null
+    /**
+     * The open tabs, as `agent-session:<id>` / `terminal:<id>`. Omitted means none are open; `null`
+     * means the store is unreadable, which the worker must treat as `unknown`.
+     */
+    tabs?: string[] | null
+    tabsError?: string
+    /** A mutable cell so a test can change the open tabs between two reads. */
+    tabsRef?: { tabs: string[] | null }
   } = {}
 ): number[] {
   const signalled: number[] = []
@@ -154,6 +162,26 @@ function fakeOps(
       return typeof table === 'function' ? table() : table
     },
     readMemorySnapshot: async () => options.memory ?? null,
+    listOpenTabs: async () => {
+      const current = options.tabsRef
+        ? options.tabsRef.tabs
+        : options.tabs === undefined
+          ? []
+          : options.tabs
+      if (current === null) {
+        return { tabs: null, error: options.tabsError ?? '页签表没有返回任何行，无法判断哪些页签还开着' }
+      }
+      const agentSessionIds = new Set<string>()
+      const terminalIds = new Set<string>()
+      for (const entry of current) {
+        const at = entry.indexOf(':')
+        const kind = entry.slice(0, at)
+        const id = entry.slice(at + 1)
+        if (kind === 'agent-session') agentSessionIds.add(id)
+        else if (kind === 'terminal') terminalIds.add(id)
+      }
+      return { tabs: { agentSessionIds, terminalIds }, error: null }
+    },
     signalGroup: (pgid) => {
       signalled.push(pgid)
     },
@@ -392,7 +420,7 @@ test('sessions.reclaim closes every finished session with known state and a live
   )
   const worker = await mountWorker(main, { host })
 
-  const result = await worker.request('sessions.reclaim', { workspaceId: 'w1' })
+  const result = await worker.request('sessions.reclaim', {})
 
   assert.deepEqual(
     result.outcomes.map((outcome) => [outcome.sessionId, outcome.ok]),
@@ -433,7 +461,7 @@ test('sessions.reclaim stops at the first refusal', async () => {
   )
   const worker = await mountWorker(main, { host })
 
-  const result = await worker.request('sessions.reclaim', { workspaceId: 'w1' })
+  const result = await worker.request('sessions.reclaim', {})
 
   assert.deepEqual(
     result.outcomes.map((outcome) => [outcome.sessionId, outcome.ok]),
@@ -445,6 +473,247 @@ test('sessions.reclaim stops at the first refusal', async () => {
   assert.equal(result.outcomes[1]?.code, 'not_group_leader')
   assert.equal(result.stoppedAtFailure, true)
   assert.deepEqual(signalled, [900])
+  await worker.deactivate()
+})
+
+test('sessions.reclaim closes done sessions whose tab is closed in two different workspaces', async () => {
+  const S4 = '44444444-4444-4444-8444-444444444444'
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [workspace('w1', '工作区一', 0), workspace('w2', '工作区二', 0)],
+        truncated: false
+      },
+      'workspace.readContext': context,
+      'agents.list': ({ workspaceId }: { workspaceId: string }) => ({
+        agents:
+          workspaceId === 'w1'
+            ? [chat(S1, { stateStartedAt: 3000 }) ]
+            : workspaceId === 'w2'
+              ? [chat(S3, { stateStartedAt: 1000 })]
+              : []
+      })
+    }
+  })
+  const signalled = fakeOps(
+    processTable([
+      { pid: 900, resume: S1 },
+      { pid: 902, resume: S3 }
+    ]),
+    {
+      records: [
+        liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] }),
+        liveRecord('orca-3', 902, { nativeId: S3, chainIds: [S3], workspaceId: 'w2' })
+      ],
+      memory: {
+        worktrees: [
+          {
+            worktreeId: 'w2',
+            worktreeName: '工作区二',
+            repoId: null,
+            repoName: null,
+            cpu: 1,
+            memory: 1000,
+            chats: [{ agentSessionId: S4, agent: 'claude', name: '未上报状态会话', cpu: 0, memory: 500 }],
+            sessions: []
+          }
+        ]
+      }
+    }
+  )
+  const worker = await mountWorker(main, { host })
+
+  const result = await worker.request('sessions.reclaim', {})
+
+  assert.deepEqual(
+    result.outcomes.map((outcome) => [outcome.workspaceId, outcome.sessionId, outcome.ok]),
+    [
+      ['w1', S1, true],
+      ['w2', S3, true]
+    ]
+  )
+  assert.equal(result.stoppedAtFailure, false)
+  assert.deepEqual(signalled, [900, 902])
+  await worker.deactivate()
+})
+
+test('a tab opened between the list and the close refuses with tab_open and sends nothing', async () => {
+  const host = hostWith([chat(S1)])
+  const tabsRef: { tabs: string[] | null } = { tabs: [] }
+  const signalled = fakeOps(processTable([{ pid: 900, resume: S1 }]), {
+    records: [liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] })],
+    tabsRef
+  })
+  const worker = await mountWorker(main, { host })
+
+  const listed = await worker.request('sessions.list', {})
+  assert.equal(listed.sessions[0]?.tab, 'closed')
+  assert.equal(listed.tabsReadable, true)
+
+  // The person opens the tab in Orca while the panel still shows the older list.
+  tabsRef.tabs = [`agent-session:${S1}`]
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', sessionId: S1, pid: 900 })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.equal(outcome.tab, 'open')
+  assert.match(outcome.message ?? '', /页签仍在 Orca 中打开/)
+  assert.deepEqual(signalled, [])
+  assert.deepEqual(host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')), [])
+  await worker.deactivate()
+})
+
+test('an unreadable tab store reads as tabsReadable=false, selects nothing and refuses with tab_unknown', async () => {
+  const host = hostWith([chat(S1), agent('t1')])
+  const signalled = fakeOps(processTable([{ pid: 900, resume: S1 }]), {
+    records: [liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] })],
+    tabs: null,
+    tabsError: '页签表返回的不是预期的 JSON 行'
+  })
+  const worker = await mountWorker(main, { host })
+
+  const snapshot = await worker.request('sessions.list', {})
+  assert.equal(snapshot.tabsReadable, false)
+  assert.equal(snapshot.tabsError, '页签表返回的不是预期的 JSON 行')
+  assert.deepEqual(
+    snapshot.sessions.map((session) => session.tab),
+    ['unknown', 'unknown']
+  )
+
+  const reclaim = await worker.request('sessions.reclaim', {})
+  assert.deepEqual(reclaim.outcomes, [])
+  assert.equal(reclaim.stoppedAtFailure, false)
+
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', sessionId: S1, pid: 900 })
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_unknown')
+  assert.match(outcome.message ?? '', /页签表返回的不是预期的 JSON 行/)
+  assert.deepEqual(signalled, [])
+  await worker.deactivate()
+})
+
+test('reclaim skips only the session whose tab opened and finishes the rest of the batch', async () => {
+  const host = hostWith([chat(S1, { stateStartedAt: 3000 }), chat(S2, { stateStartedAt: 1000 })])
+  // Read 1 is the snapshot (no tabs open); read 2 is S1's re-check, which finds its tab open again;
+  // read 3 is S2's re-check, still closed.
+  let tabReads = 0
+  let clock = 0
+  const signalled: number[] = []
+  const none = new Set<string>()
+  const ops: SignalOps = {
+    listSessionRecords: async () => [
+      liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] }),
+      liveRecord('orca-2', 901, { nativeId: S2, chainIds: [S2] })
+    ],
+    listProcesses: async () =>
+      processTable([
+        { pid: 900, resume: S1 },
+        { pid: 901, resume: S2 }
+      ]),
+    readMemorySnapshot: async () => null,
+    listOpenTabs: async () => {
+      tabReads += 1
+      // The row id of a chat is the session's native id; either matches the open tab.
+      const open = tabReads === 2 ? new Set([S1]) : none
+      return { tabs: { agentSessionIds: open, terminalIds: none }, error: null }
+    },
+    signalGroup: (pgid) => {
+      signalled.push(pgid)
+    },
+    // Every signalled group dies, so S2 closes normally and only the tab_open skip is in play.
+    isAlive: (pid) => !signalled.includes(pid),
+    ownPgid: async () => 1,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms
+    }
+  }
+  useSignalOps(ops)
+  const worker = await mountWorker(main, { host })
+
+  const result = await worker.request('sessions.reclaim', {})
+
+  assert.deepEqual(
+    result.outcomes.map((outcome) => [outcome.sessionId, outcome.ok, outcome.code ?? null, outcome.tab]),
+    [
+      [S1, false, 'tab_open', 'open'],
+      [S2, true, null, 'closed']
+    ]
+  )
+  // A tab_open skip is not a batch failure: the run reached its end and closed everything else.
+  assert.equal(result.stoppedAtFailure, false)
+  assert.deepEqual(signalled, [901])
+  await worker.deactivate()
+})
+
+test('a terminal session whose tab opened between the list and the close refuses before terminal.close', async () => {
+  const host = hostWith([agent('t1')])
+  const tabsRef: { tabs: string[] | null } = { tabs: [] }
+  fakeOps('', { tabsRef })
+  const worker = await mountWorker(main, { host })
+
+  const listed = await worker.request('sessions.list', {})
+  assert.equal(listed.sessions[0]?.terminalId, 't1')
+  assert.equal(listed.sessions[0]?.tab, 'closed')
+
+  tabsRef.tabs = ['terminal:t1']
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', terminalId: 't1' })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.equal(outcome.tab, 'open')
+  assert.deepEqual(
+    host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')),
+    []
+  )
+  await worker.deactivate()
+})
+
+test('a tab on the canonical id still blocks a row that agents.list reports by a native id', async () => {
+  const NATIVE = '/Users/me/.pi/agent/sessions/x/pi.jsonl'
+  const host = hostWith([chat(NATIVE, { agent: 'pi' })])
+  const tabsRef: { tabs: string[] | null } = { tabs: [] }
+  const signalled = fakeOps(agentProcessTable([{ pid: 87861, binary: PI, args: '' }]), {
+    records: [
+      liveRecord('orca-pi-1', 87863, { provider: 'pi', nativeId: NATIVE, chainIds: [NATIVE] })
+    ],
+    tabsRef
+  })
+  const worker = await mountWorker(main, { host })
+
+  // The row's id is the native path; the tab holds the canonical Orca id, exactly what the
+  // snapshot resolves. Both must be looked at when the tab store is re-read.
+  const listed = await worker.request('sessions.list', {})
+  assert.equal(listed.sessions[0]?.orcaSessionId, 'orca-pi-1')
+  assert.equal(listed.sessions[0]?.tab, 'closed')
+
+  tabsRef.tabs = ['agent-session:orca-pi-1']
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', sessionId: NATIVE, pid: 87863 })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.deepEqual(signalled, [])
+  await worker.deactivate()
+})
+
+test('a dry run reports the rechecked tab without sending any signal', async () => {
+  const host = hostWith([chat(S1)])
+  const signalled = fakeOps(processTable([{ pid: 900, resume: S1 }]), {
+    records: [liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] })]
+  })
+  const worker = await mountWorker(main, { host })
+
+  const outcome = await worker.request('sessions.close', {
+    workspaceId: 'w1',
+    sessionId: S1,
+    pid: 900,
+    dryRun: true
+  })
+
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.dryRun, true)
+  assert.equal(outcome.tab, 'closed')
+  assert.deepEqual(signalled, [])
   await worker.deactivate()
 })
 

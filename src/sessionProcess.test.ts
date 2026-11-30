@@ -76,11 +76,14 @@ function fakeOps(options: {
   recordsError?: string
   neverDies?: boolean
   ownPgid?: number | null
-}): { ops: SignalOps; signalled: number[]; recordReads: () => number } {
+  /** Open agent-session tabs; a function receives the 1-based read index. */
+  openAgentTabs?: string[] | ((read: number) => string[])
+}): { ops: SignalOps; signalled: number[]; recordReads: () => number; tabReads: () => number } {
   const signalled: number[] = []
   const neverDies = options.neverDies === true
   let clock = 0
   let recordReads = 0
+  let tabReads = 0
   const ops: SignalOps = {
     listSessionRecords: async () => {
       recordReads += 1
@@ -89,6 +92,12 @@ function fakeOps(options: {
     },
     listProcesses: async () => options.table ?? '',
     readMemorySnapshot: async () => null,
+    listOpenTabs: async () => {
+      tabReads += 1
+      const open = options.openAgentTabs
+      const ids = typeof open === 'function' ? open(tabReads) : (open ?? [])
+      return { tabs: { agentSessionIds: new Set(ids), terminalIds: new Set<string>() }, error: null }
+    },
     signalGroup: (pgid) => {
       signalled.push(pgid)
     },
@@ -99,7 +108,7 @@ function fakeOps(options: {
       clock += ms
     }
   }
-  return { ops, signalled, recordReads: () => recordReads }
+  return { ops, signalled, recordReads: () => recordReads, tabReads: () => tabReads }
 }
 
 test('parseMemorySnapshot parses worktrees, chats, and terminal sessions', () => {
@@ -495,4 +504,92 @@ test('stopSessionByLease falls back to CLI id when DB fails or lacks record with
   })
   assert.equal(pathOut.ok, false)
   assert.equal(pathOut.code, 'no_record')
+})
+
+// The two gates below are the last look at the tab store a close takes, inside the close call
+// itself. They exist so a change between the caller's re-check and the signal cannot kill a
+// conversation whose tab just came back. Each test asserts the gate's own refusal, not the
+// worker's earlier read: removing either `tabRefusal` call breaks them.
+test('the lease gate re-reads the tab store in the same call and refuses with tab_open', async () => {
+  const { ops, signalled, tabReads } = fakeOps({
+    table: processTable(SESSION_ID),
+    records: [liveRecord()],
+    // The caller's re-check saw nothing open; the gate's own read then finds the canonical id.
+    openAgentTabs: (read) => (read >= 1 ? [ORCA_ID] : [])
+  })
+
+  const outcome = await stopSessionByLease({
+    workspaceId: 'w1',
+    sessionId: ORCA_ID,
+    tabIds: [SESSION_ID],
+    expectedAgent: 'claude',
+    expectedPid: 900,
+    dryRun: false,
+    ops
+  })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.equal(outcome.tab, 'open')
+  assert.deepEqual(signalled, [])
+  // Exactly one tab read: the gate's. Nothing before it looked at the store in this test.
+  assert.equal(tabReads(), 1)
+})
+
+test('the CLI-id fallback gate re-reads the tab store and refuses with tab_open', async () => {
+  const { ops, signalled, tabReads } = fakeOps({
+    table: processTable(SESSION_ID),
+    recordsError: 'database is locked',
+    openAgentTabs: (read) => (read >= 1 ? [SESSION_ID] : [])
+  })
+
+  const outcome = await stopSessionByLease({
+    workspaceId: 'w1',
+    sessionId: SESSION_ID,
+    expectedPid: null,
+    dryRun: false,
+    ops
+  })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.deepEqual(signalled, [])
+  assert.equal(tabReads(), 1)
+})
+
+test('stopSessionWithSignal alone runs the tab gate before signalling', async () => {
+  const { ops, signalled } = fakeOps({
+    table: processTable(SESSION_ID),
+    recordsError: 'database is locked',
+    openAgentTabs: [SESSION_ID]
+  })
+
+  const outcome = await stopSessionWithSignal({
+    workspaceId: 'w1',
+    sessionId: SESSION_ID,
+    dryRun: false,
+    ops,
+    preloadedDbError: 'database is locked'
+  })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.deepEqual(signalled, [])
+})
+
+test('a successful signal reports the tab state it gated on', async () => {
+  const { ops, signalled } = fakeOps({ table: processTable(SESSION_ID), records: [liveRecord()] })
+
+  const outcome = await stopSessionByLease({
+    workspaceId: 'w1',
+    sessionId: ORCA_ID,
+    expectedAgent: 'claude',
+    expectedPid: 900,
+    dryRun: false,
+    ops
+  })
+
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.tab, 'closed')
+  assert.deepEqual(signalled, [900])
 })
