@@ -67,17 +67,21 @@ test('the real tab store parses to exactly what a direct query of profile-state.
     : ''
 
   const read = await createSignalOps().listOpenTabs()
-  if (!profileId || authority !== 'sqlite') {
-    // Not an Orca desktop machine with a sqlite profile: the plugin must say `unknown`, which the
-    // fake-op tests cover. Assert that instead of failing on a machine it cannot read.
-    assert.equal(profileId && authority !== 'sqlite' ? read.tabs : null, null)
-    assert.ok(true, 'no sqlite Orca profile state here; the unreadable-store case is covered by fakes')
+  const dbPath = profileId ? join(ORCA_DIR, 'profiles', profileId, 'profile-state.db') : null
+  const direct = dbPath ? await directTabs(dbPath) : null
+  if (!profileId || authority !== 'sqlite' || direct === null) {
+    // Not an Orca desktop machine with a readable sqlite profile (another authority, no db, a
+    // corrupt file): the plugin must answer `unknown`, which the fake-op tests cover in detail.
+    // Skip with the reason rather than fail on a machine this plugin does not run on.
+    console.log(
+      `skipped: ${!profileId ? 'no activeProfileId' : authority !== 'sqlite' ? `authority「${authority}」` : 'the tab table did not answer'}`
+    )
+    assert.equal(read.tabs, null, 'a store this test cannot read must also be unknown to the plugin')
     return
   }
 
   assert.equal(read.tabs !== null, true, `listOpenTabs failed: ${read.error ?? ''}`)
 
-  const direct = await directTabs(join(ORCA_DIR, 'profiles', profileId, 'profile-state.db'))
   assert.deepEqual([...(read.tabs?.agentSessionIds ?? [])].sort(), [
     ...[...direct].filter((tab) => tab.startsWith('agent-session:')).map((tab) => tab.slice(14))
   ].sort())
@@ -85,9 +89,9 @@ test('the real tab store parses to exactly what a direct query of profile-state.
     ...[...direct].filter((tab) => tab.startsWith('terminal:')).map((tab) => tab.slice(9))
   ].sort())
 
-  const worktrees = [...direct].filter((tab) => tab.startsWith('agent-session:')).length
+  const agents = [...direct].filter((tab) => tab.startsWith('agent-session:')).length
   console.log(
     `real tab store (${profileId}): ${direct.size} open tabs ` +
-      `(${worktrees} agent sessions, ${direct.size - worktrees} terminals), identical to the plugin's read`
+      `(${agents} agent sessions, ${direct.size - agents} terminals), identical to the plugin's read`
   )
 })

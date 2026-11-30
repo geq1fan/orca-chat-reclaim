@@ -6,6 +6,7 @@ import {
   parseOpenTabsOutput,
   parseTabRows,
   resolveProfileStateDbPath,
+  sessionTabIds,
   tabStateOf,
   type OpenTabs
 } from './tabState'
@@ -32,35 +33,34 @@ test('parses agent-session and terminal entityIds out of the parts rows', () => 
   assert.deepEqual([...tabs.terminalIds], [TERM])
 })
 
-test('an empty payload (an empty string or []) is a workspace with no open tabs, not an error', () => {
-  const tabs = parseTabRows([row(WT, '[]'), row('other', '')])
+test('an empty tab array is a workspace with no open tabs; an empty string is not the same thing', () => {
+  const tabs = parseTabRows([row(WT, '[]'), row('other', [])])
 
   assert.ok(tabs)
   assert.equal(tabs.agentSessionIds.size, 0)
   assert.equal(tabs.terminalIds.size, 0)
+
+  // Orca stores a workspace without tabs as `[]`. An empty string (or NULL) is a payload this
+  // version does not understand: reading it as "no tabs" would make that workspace's sessions
+  // reclaimable.
+  assert.equal(parseTabRows([row(WT, '')]), null)
+  assert.equal(parseTabRows([{ k: JSON.stringify(['unifiedTabs', WT]), p: null }]), null)
 })
 
-test('a bad row is skipped on its own and the other workspaces still parse', () => {
-  const tabs = parseTabRows([
-    { k: '{not json', p: '[]' },
-    { k: JSON.stringify(['unifiedTabs', 'x']), p: '{broken' },
-    { k: JSON.stringify(['editors', 'x']), p: JSON.stringify([chatTab]) },
-    { k: JSON.stringify(['unifiedTabs', WT]), p: JSON.stringify([{ entityId: CHAT, contentType: 'preview' }]) },
-    row(WT, [chatTab]),
-    'not a row'
-  ])
+test('any unrecognised unifiedTabs row makes the whole read unknown instead of losing a workspace', () => {
+  assert.equal(parseTabRows([row(WT, [chatTab]), { k: '{not json', p: '[]' }]), null)
+  assert.equal(parseTabRows([row(WT, [chatTab]), row('other', '{broken')]), null)
+  assert.equal(parseTabRows([row(WT, [chatTab]), row('other', JSON.stringify({ tabs: [chatTab] }))]), null)
+  assert.equal(parseTabRows([row(WT, [chatTab]), { k: JSON.stringify(['editors', 'x']), p: '[]' }]), null)
+  assert.equal(parseTabRows([row(WT, [chatTab]), { k: 42, p: '[]' }]), null)
+  assert.equal(parseTabRows([row(WT, [chatTab]), 'not a row']), null)
 
+  // A tab entry with no entityId, or an unknown contentType, is a tab this plugin cannot claim to
+  // know: it is skipped, but the rows around it still count (that cannot make a session look shut
+  // when it is open, because a matching entityId is what marks it open).
+  const tabs = parseTabRows([row(WT, [chatTab, { contentType: 'agent-session' }, null, 7])])
   assert.ok(tabs)
   assert.deepEqual([...tabs.agentSessionIds], [CHAT])
-  assert.equal(tabs.terminalIds.size, 0)
-})
-
-test('anything that is not an array of rows reads as null, never as an empty store', () => {
-  assert.equal(parseTabRows(null), null)
-  assert.equal(parseTabRows({ k: '[]' }), null)
-  assert.equal(parseTabRows('[]'), null)
-  assert.equal(parseOpenTabsOutput('not json'), null)
-  assert.equal(parseOpenTabsOutput('{"rows":[]}'), null)
 })
 
 test('a payload column stored as JSON text parses the same way as an object array', () => {
@@ -102,13 +102,19 @@ test('the state db path resolves only for an sqlite authority and a named profil
   assert.equal(resolveProfileStateDbPath('/orca', 'not json', 'sqlite'), null)
 })
 
-test('a terminal session is recognised by its terminalId only', () => {
+test('a terminal session is open by its terminal tab or by an agent-session tab holding its id', () => {
   const tabs: OpenTabs = {
     agentSessionIds: new Set([CHAT]),
     terminalIds: new Set([TERM])
   }
-  assert.equal(tabStateOf({ terminalId: TERM, sessionId: CHAT, orcaSessionId: CHAT }, tabs), 'open')
-  assert.equal(tabStateOf({ terminalId: 'term-other', sessionId: CHAT, orcaSessionId: CHAT }, tabs), 'closed')
+  assert.equal(tabStateOf({ terminalId: TERM, sessionId: 'other', orcaSessionId: null }, tabs), 'open')
+  // No terminal tab, but the same conversation is open as an agent-session tab: still open.
+  assert.equal(tabStateOf({ terminalId: 'term-other', sessionId: CHAT, orcaSessionId: null }, tabs), 'open')
+  assert.equal(
+    tabStateOf({ terminalId: 'term-other', sessionId: 'a', orcaSessionId: null, sessionIds: [CHAT] }, tabs),
+    'open'
+  )
+  assert.equal(tabStateOf({ terminalId: 'term-other', sessionId: 'a', orcaSessionId: 'b' }, tabs), 'closed')
 })
 
 test('a chat is open when either its row id or its canonical Orca id has a tab', () => {
@@ -121,4 +127,26 @@ test('a chat is open when either its row id or its canonical Orca id has a tab',
 test('an unreadable store is unknown, even for a session that is not in any list', () => {
   assert.equal(tabStateOf({ terminalId: TERM, sessionId: CHAT, orcaSessionId: CHAT }, null), 'unknown')
   assert.equal(tabStateOf({ terminalId: null, sessionId: null, orcaSessionId: null }, null), 'unknown')
+})
+
+test('a chat with no id at all is unknown, not closed: nothing can prove its tab is gone', () => {
+  const tabs: OpenTabs = { agentSessionIds: new Set([CHAT]), terminalIds: new Set() }
+  assert.equal(tabStateOf({ terminalId: null, sessionId: null, orcaSessionId: null }, tabs), 'unknown')
+  assert.equal(tabStateOf({ terminalId: null, sessionId: '', orcaSessionId: '' }, tabs), 'unknown')
+})
+
+test('every id the row carries counts: a tab on the canonical id closes the native-id row', () => {
+  const tabs: OpenTabs = { agentSessionIds: new Set([CHAT]), terminalIds: new Set() }
+  assert.equal(tabStateOf({ terminalId: null, sessionId: 'native-1', orcaSessionId: CHAT }, tabs), 'open')
+  assert.equal(
+    tabStateOf({ terminalId: null, sessionId: 'native-1', orcaSessionId: null, sessionIds: [CHAT] }, tabs),
+    'open'
+  )
+})
+
+test('sessionTabIds dedupes and drops empty ids', () => {
+  assert.deepEqual(
+    sessionTabIds({ terminalId: null, sessionId: 'a', orcaSessionId: 'a', sessionIds: ['b', null, '', 'a'] }),
+    ['a', 'b']
+  )
 })

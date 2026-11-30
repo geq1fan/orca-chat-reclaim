@@ -37,17 +37,17 @@ Orca 把每个工作区打开着的页签持久化在**当前 profile** 的状�
 
 1. `~/Library/Application Support/orca/orca-profile-index.json` → `activeProfileId`；
 2. `~/Library/Application Support/orca/profiles/<activeProfileId>/profile-state.db.authority` 内容 trim 后必须等于 `sqlite`；
-3. `profile-state.db` 的 `profile_state_document_parts` 表里 `domain='workspaceSession'` 且 `part_key like '["unifiedTabs",%'` 的行：`part_key` 是该工作区的 `["unifiedTabs","<worktreeId>"]`，`payload` 是它当前打开着的页签数组（可能是空数组）。
+3. `profile-state.db` 的 `profile_state_document_parts` 表里 `domain='workspaceSession'` 且 `part_key like '["unifiedTabs",%'` 的行：`part_key` 是该工作区的 `["unifiedTabs","<worktreeId>"]`，`payload` 是它当前打开着的页签数组（没有页签的工作区存 `[]`）。
 
-页签对象的 `contentType` 决定怎么匹配会话：`agent-session` 的 `entityId` 是 Orca sessionId（与 `agents.list` 的 `sessionId`、`agent_session_records.session_id` 同一体系），`terminal` 的 `entityId` 是与 `agents.list` 的 `terminalId` 对应的终端 id。会话 id 不在任何工作区的页签数组里 = 页签已关。`groupId` 为 `headless-terminals:<worktreeId>` 只表示该工作区没有自定义分组，不是隐藏标记，一律按打开处理。
+页签对象的 `contentType` 决定怎么匹配会话：`agent-session` 的 `entityId` 是 Orca sessionId（与 `agents.list` 的 `sessionId`、`agent_session_records.session_id` 同一体系），`terminal` 的 `entityId` 是与 `agents.list` 的 `terminalId` 对应的终端 id。**会话的任一 id 出现在任一工作区的页签数组里就是「打开」**：chat 会话比对它的行 id、规范 Orca sessionId 以及租约记录里的 native id / 别名链，带终端的会话既比对 `terminalId` 也比对这些会话 id（同一个对话也可能以 agent-session 页签的形式开着）。都不在 = 页签已关；一个 id 都没有的 chat 无法比对，算 `unknown`。`groupId` 为 `headless-terminals:<worktreeId>` 只表示该工作区没有自定义分组，不是隐藏标记，一律按打开处理。
 
 不用 `profile_state_documents` 表的 workspaceSession：那是迁移前的旧快照，实测落后一小时；parts 表才是实时写入的。
 
-这是 Orca 的内部存储而不是公开 API，表名或字段可能随版本变化，Orca 自己也是异步写库（秒级以内）。所以任何一步失败都返回 `unknown` 并停用关闭，而不是当成「都没开」。
+这是 Orca 的内部存储而不是公开 API，表名或字段可能随版本变化，Orca 自己也是异步写库（秒级以内）。所以读取是**双向 fail-closed** 的：定位不到库、`authority` 不是 `sqlite`、`sqlite3` 报错、输出不是 JSON 数组、**任何一行 `unifiedTabs` 的 `part_key` 或 `payload` 不是这个版本认识的样子（包括空字符串、NULL、`{tabs:[…]}` 这种改了形状的 payload）**，整体就是 `unknown`，所有行显示「页签未知」并停用关闭。不会跳过坏行继续用剩下的行——那会把该工作区的页签当成空、把它的会话判成「已关」。
 
 ## 关闭是怎么实现的
 
-任何一次关闭都先重新读一次该工作区的 `agents.list`：会话不在了（通过 `sessionId` 与 `SessionRecord` 别名匹配）就报「已经不在了」，状态不是 `done` 就拒绝；**随后再读一次页签存储**，用这一行的 id 当场重算页签状态：还开着就报 `tab_open` 拒绝（面板的列表可能是几秒前的，这期间你可能刚打开了那个页签），读不到就报 `tab_unknown` 拒绝。只有页签确实已关才往下走，再按会话形态选路径；干跑也走这两步并在返回里带上 `tab`。
+任何一次关闭都先重新读一次该工作区的 `agents.list`：会话不在了（通过 `sessionId` 与 `SessionRecord` 别名匹配）就报「已经不在了」，状态不是 `done` 就拒绝；**随后再读一次页签存储**，用**这行能拿到的全部 id**——`agents.list` 报的行 id、调用方给的规范 Orca sessionId、工作区路径下重新查到的租约记录里的 `session_id` / `native_id` / 别名链——当场重算页签状态：任一 id 命中打开着的页签就报 `tab_open` 拒绝（面板的列表可能是几秒前的，这期间你可能刚打开了那个页签），读不到就报 `tab_unknown` 拒绝。这条复查比面板快照只宽不严，所以快照判「已关」的会话不会因为 id 体系不同而被漏判。只有页签确实已关才往下走，再按会话形态选路径；带终端的会话走 `terminal.close` 前同样过这一关，chat 会话的租约路径与命令行 id 兜底路径在发 SIGTERM 前也各自再过一次。干跑也走这些步骤并在返回里带上 `tab`。
 
 **带终端的会话**（`terminalId` 不为空）走 Orca 自己的路径：
 
@@ -131,7 +131,7 @@ orca plugin dev request . sessions.close --data '{"workspaceId":"<id>","sessionI
 - `orca-plugin.json` 清单
 - `src/protocol.ts` 面板 ↔ worker 的请求契约
 - `src/worker.ts` 合并 `diagnostics.memory` 与工作区列表、基于租约解析状态、选择关闭路径、写操作记录
-- `src/sessions.ts` 纯函数：`selectDone`（单工作区空闲统计）、`isClosable`（状态/进程/句柄门禁）、`selectIdle`（全工作区、页签已关的可回收筛选）、`groupSessions`（分组，当前工作区最前）
+- `src/sessions.ts` 纯函数：`selectDone`（全工作区的空闲统计，面板「空闲 X 个」用它）、`isClosable`（状态/进程/句柄门禁）、`selectIdle`（全工作区、页签已关的可回收筛选）、`describeReclaim`（确认框的按工作区分组文案）、`groupSessions`（分组，当前工作区最前）
 - `src/tabState.ts` 页签存储的解析：profile/authority → 库路径、`unifiedTabs` parts 行 → `OpenTabs`、按会话算 `open` / `closed` / `unknown`
 - `src/sessionProcess.ts` `diagnostics.memory` 解析、`stopSessionByLease` 与命令行 id 兜底关闭编排（注入 `SignalOps`）
 - `src/processTable.ts` 解析 `LC_ALL=C ps ... lstart`、按 `orca-provider-exec` 归类、租约 pid + 启动时间容差核验与安全门禁

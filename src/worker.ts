@@ -587,6 +587,7 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
         workspaceId: workspace.id,
         workspaceName: workspace.name,
         workspaceKind: workspace.kind,
+        workspacePath: workspace.path,
         terminalId: agent.terminalId,
         title: terminalLabel(agent),
         agent: agent.agent ?? 'unknown',
@@ -656,6 +657,7 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
       workspaceId: workspace.id,
       workspaceName: workspace.name,
       workspaceKind: workspace.kind,
+      workspacePath: workspace.path,
       terminalId: null,
       title,
       agent: kind,
@@ -710,6 +712,7 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
       workspaceId: workspace.id,
       workspaceName: workspace.name,
       workspaceKind: workspace.kind,
+      workspacePath: workspace.path,
       terminalId: null,
       title: resolveChatTitle({
         memoryName: chat.name,
@@ -783,8 +786,12 @@ async function closeTerminal(
 
 type CloseInput = {
   workspaceId: string
+  /** The row's id and its canonical Orca id; a tab may hold either, so both gate the close. */
   sessionId?: string | null
+  orcaSessionId?: string | null
   terminalId?: string | null
+  /** The row's workspace path: the record lookup narrows by it, exactly as the snapshot does. */
+  workspacePath?: string | null
   /** Expected lease pid from the row; re-verified against `agent_session_records` and `ps lstart`. */
   pid?: number | null
   dryRun?: boolean
@@ -853,13 +860,21 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
 
   let match = findAgentMatch(agents, input, [])
   let preloadedRecord: SessionRecord | null = null
-  if (!match && input.sessionId != null) {
+  if (input.sessionId != null || input.orcaSessionId != null) {
     const records = await signalOperations()
       .listSessionRecords()
       .catch(() => [] as SessionRecord[])
-    match = findAgentMatch(agents, input, records)
-    const lookup = findSessionRecord(records, input.sessionId, input.workspaceId)
-    if (lookup.status === 'found') preloadedRecord = lookup.record
+    if (!match) match = findAgentMatch(agents, input, records)
+    // Always resolve the record: the tab re-check below needs every id this session can be opened
+    // as, and a tab may hold the canonical id while `agents.list` reports a native one.
+    for (const id of [input.sessionId, input.orcaSessionId]) {
+      if (!id) continue
+      const lookup = findSessionRecord(records, id, input.workspaceId, input.workspacePath ?? null)
+      if (lookup.status === 'found') {
+        preloadedRecord = lookup.record
+        break
+      }
+    }
   }
 
   if (!match) {
@@ -885,7 +900,9 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
   }
 
   // The tab is the last gate and the freshest one: the caller's list may be seconds old, and a tab
-  // reopened in between means the person is looking at this conversation right now.
+  // reopened in between means the person is looking at this conversation right now. It is judged
+  // by every id this session may appear as — the row's, the canonical one the caller named, and
+  // the canonical one the record resolved — so it can never be stricter than the snapshot's read.
   const tabsRead = await signalOperations()
     .listOpenTabs()
     .catch((error): OpenTabsRead => ({ tabs: null, error: messageOf(error) }))
@@ -893,7 +910,8 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
     {
       terminalId: match.terminalId,
       sessionId: match.sessionId ?? base.sessionId,
-      orcaSessionId: preloadedRecord?.sessionId ?? base.sessionId
+      orcaSessionId: preloadedRecord?.sessionId ?? input.orcaSessionId ?? null,
+      sessionIds: [input.sessionId, input.orcaSessionId, base.sessionId]
     },
     tabsRead.tabs
   )
@@ -941,7 +959,14 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
   const expectedPid = typeof input.pid === 'number' ? input.pid : null
   const outcome = await stopSessionByLease({
     workspaceId: input.workspaceId,
+    workspacePath: input.workspacePath ?? null,
     sessionId: lookupId,
+    tabIds: [
+      match.sessionId,
+      input.sessionId,
+      input.orcaSessionId,
+      preloadedRecord?.sessionId ?? null
+    ],
     expectedAgent: match.agent ?? null,
     expectedPid,
     dryRun,
@@ -962,6 +987,8 @@ async function reclaimIdle(orca: OrcaWorkerApi, dryRun: boolean): Promise<Reclai
     const outcome = await closeOne(orca, {
       workspaceId: session.workspaceId,
       sessionId: session.sessionId ?? session.orcaSessionId,
+      orcaSessionId: session.orcaSessionId,
+      workspacePath: session.workspacePath ?? null,
       terminalId: session.terminalId,
       pid: session.pairing === 'lease' ? session.matchedPid : null,
       dryRun

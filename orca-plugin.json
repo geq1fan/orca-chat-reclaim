@@ -3,7 +3,7 @@
   "id": "chat-reclaim",
   "name": "会话资源",
   "version": "0.2.0",
-  "description": "按工作区列出 agent 会话，只回收页签已关的空闲会话以覆盖所有工作区，补上 Orca 资源面板缺失的关闭按钮。",
+  "description": "按工作区列出 agent 会话，只回收页签已关的空闲会话，覆盖所有工作区，补上 Orca 资源面板缺失的关闭按钮。",
   "engines": {
     "orca": ">=1.4.259"
   },

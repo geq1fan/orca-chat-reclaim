@@ -1,6 +1,7 @@
 // The real machine side of reading Orca memory/leases/processes and stopping a session.
 // Everything here is macOS-shaped on purpose — the plugin only runs on an Orca desktop host.
 import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatTitleOps } from './botChats'
@@ -121,10 +122,9 @@ export function createSignalOps(): SignalOps {
     async listOpenTabs(): Promise<OpenTabsRead> {
       // Every failure below means `unknown`, never "no tabs": a tab store that cannot be read or
       // understood must not let a session still open in Orca be closed.
-      const indexPath = join(ORCA_DIR, 'orca-profile-index.json')
       let indexJson: string
       try {
-        indexJson = await run('cat', [indexPath])
+        indexJson = readFileSync(join(ORCA_DIR, 'orca-profile-index.json'), 'utf8')
       } catch (error) {
         return { tabs: null, error: `读不到 Orca profile 索引：${messageOf(error)}` }
       }
@@ -133,7 +133,7 @@ export function createSignalOps(): SignalOps {
 
       let authority: string
       try {
-        authority = await run('cat', [join(ORCA_DIR, 'profiles', profileId, 'profile-state.db.authority')])
+        authority = readFileSync(join(ORCA_DIR, 'profiles', profileId, 'profile-state.db.authority'), 'utf8')
       } catch (error) {
         return { tabs: null, error: `读不到 profile「${profileId}」的状态库 authority：${messageOf(error)}` }
       }

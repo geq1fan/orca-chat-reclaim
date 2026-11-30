@@ -9,6 +9,10 @@ declare module 'node:child_process' {
   ): unknown
 }
 
+declare module 'node:fs' {
+  export function readFileSync(path: string, encoding: 'utf8'): string
+}
+
 declare module 'node:os' {
   export function homedir(): string
 }

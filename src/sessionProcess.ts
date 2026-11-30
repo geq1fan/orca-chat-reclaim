@@ -10,7 +10,7 @@ import {
   type PsRow
 } from './processTable'
 import { findSessionRecord, sessionCandidates, type SessionRecord } from './sessionRecord'
-import type { OpenTabsRead } from './tabState'
+import { tabStateOf, type OpenTabsRead, type TabSession, type TabState } from './tabState'
 
 export type MemoryChat = {
   agentSessionId: string
@@ -192,6 +192,40 @@ async function readTable(ops: SignalOps): Promise<PsRow[] | { error: Error }> {
 }
 
 /**
+ * The tab re-check for a close that is about to send a signal. The row's ids, the caller's ids and
+ * the record's canonical id all count: a tab may hold any of them, and a stricter read than the
+ * snapshot's would let a just-opened tab through.
+ */
+export async function tabRefusal(options: {
+  terminalId: string | null
+  tabIds: readonly (string | null | undefined)[]
+  ops: SignalOps
+}): Promise<{ tab: TabState; code?: 'tab_open' | 'tab_unknown'; message?: string }> {
+  let read: OpenTabsRead
+  try {
+    read = await options.ops.listOpenTabs()
+  } catch (error) {
+    read = { tabs: null, error: messageOf(error) }
+  }
+  const session: TabSession = {
+    terminalId: options.terminalId,
+    sessionId: null,
+    orcaSessionId: null,
+    sessionIds: options.tabIds
+  }
+  const tab = tabStateOf(session, read.tabs)
+  if (tab === 'closed') return { tab }
+  if (tab === 'open') {
+    return { tab, code: 'tab_open', message: '页签仍在 Orca 中打开，先关闭页签再刷新' }
+  }
+  return {
+    tab,
+    code: 'tab_unknown',
+    message: `读不到页签状态：${read.error ?? '未知原因'}；为避免误关正在查看的会话，已放弃关闭`
+  }
+}
+
+/**
  * Fallback close by CLI `--resume=` / `--session-id=` flags when `agent_session_records`
  * is unreadable or has no record for a CLI-id-carrying session.
  */
@@ -199,6 +233,8 @@ export async function stopSessionWithSignal(options: {
   workspaceId: string
   workspacePath?: string | null
   sessionId: string
+  /** Every id this session may be opened as; the tab gate below uses them all. */
+  tabIds?: readonly (string | null | undefined)[]
   dryRun: boolean
   ops: SignalOps
   preloadedRecords?: readonly SessionRecord[]
@@ -243,10 +279,22 @@ export async function stopSessionWithSignal(options: {
     pgid: found.target.pgid,
     parentArgs: found.target.parentCommand
   }
-  if (dryRun) return { ...base, ok: true, ...detail }
+
+  // This path resolves the process from CLI ids alone, so it must run the same tab gate: the tab
+  // may hold the canonical id while the process carries the native one.
+  const gate = await tabRefusal({
+    terminalId: null,
+    tabIds: [sessionId, ...(options.tabIds ?? []), ...candidates],
+    ops
+  })
+  if (gate.code) {
+    return { ...base, ok: false, code: gate.code, message: gate.message, tab: gate.tab }
+  }
+
+  if (dryRun) return { ...base, ok: true, tab: gate.tab, ...detail }
 
   const outcome = await signalAndWait(base, found.target, ops)
-  return { ...detail, ...outcome }
+  return { ...detail, ...outcome, tab: gate.tab }
 }
 
 /**
@@ -264,12 +312,15 @@ export async function stopSessionByLease(options: {
   workspaceId: string
   workspacePath?: string | null
   sessionId: string
+  /** Every id this session may be opened as; the tab gate uses them all. */
+  tabIds?: readonly (string | null | undefined)[]
   expectedAgent?: string | null
   expectedPid?: number | null
   dryRun: boolean
   ops: SignalOps
 }): Promise<CloseOutcome> {
   const { workspaceId, workspacePath, sessionId, expectedAgent, expectedPid, dryRun, ops } = options
+  const tabIds = [sessionId, ...(options.tabIds ?? [])]
   const base: SignalBase = { workspaceId, sessionId, how: 'signal', dryRun }
 
   let records: SessionRecord[]
@@ -282,6 +333,7 @@ export async function stopSessionByLease(options: {
         workspaceId,
         workspacePath,
         sessionId,
+        tabIds,
         dryRun,
         ops,
         preloadedDbError: dbError
@@ -305,6 +357,7 @@ export async function stopSessionByLease(options: {
         workspaceId,
         workspacePath,
         sessionId,
+        tabIds,
         dryRun,
         ops,
         preloadedRecords: records
@@ -371,7 +424,17 @@ export async function stopSessionByLease(options: {
     pgid: found.target.pgid,
     parentArgs: found.target.parentCommand
   }
-  if (dryRun) return { ...base, ok: true, ...detail }
+
+  // Last gate before a signal, on every path: re-read the tab store with every id of the session.
+  const gate = await tabRefusal({
+    terminalId: null,
+    tabIds: [record.sessionId, record.nativeId, ...record.chainIds, ...tabIds],
+    ops
+  })
+  if (gate.code) {
+    return { ...base, ok: false, code: gate.code, message: gate.message, tab: gate.tab }
+  }
+  if (dryRun) return { ...base, ok: true, ...detail, tab: gate.tab }
 
   const outcome = await signalAndWait(base, found.target, ops)
   return { ...detail, ...outcome }

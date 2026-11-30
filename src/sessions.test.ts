@@ -7,6 +7,7 @@ function row(overrides: Partial<SessionRow> = {}): SessionRow {
     workspaceId: 'w1',
     workspaceName: '工作区一',
     workspaceKind: 'worktree',
+    workspacePath: null,
     terminalId: 't1',
     title: 'Claude',
     agent: 'claude',
@@ -72,20 +73,22 @@ test('selectIdle covers every workspace and keeps out rows whose tab is open or 
   )
 })
 
-test('selectDone counts finished chats with known state too and excludes stateKnown=false', () => {
+test('selectDone counts finished sessions of every workspace with known state and excludes stateKnown=false', () => {
   const sessions = [
     row({ terminalId: null, sessionId: 'chat-1', process: 'running' }),
     row({ terminalId: null, sessionId: 'chat-2', process: 'running', state: 'working' }),
     row({ terminalId: null, sessionId: 'chat-3', process: 'running', state: 'done', stateKnown: false }),
-    row({ terminalId: 'done-1' })
+    row({ terminalId: 'done-1' }),
+    row({ workspaceId: 'w2', workspaceName: '工作区二', terminalId: 'done-2', sessionId: 'done-2-row' })
   ]
+  // The panel's 「空闲 X 个」 counts the whole machine, so selectDone does too.
   assert.deepEqual(
-    selectDone(sessions, 'w1').map((session) => session.sessionId),
-    ['chat-1', 'session-1']
+    selectDone(sessions).map((session) => session.sessionId),
+    ['chat-1', 'session-1', 'done-2-row']
   )
   assert.deepEqual(
     selectIdle(sessions).map((session) => session.sessionId),
-    ['chat-1', 'session-1']
+    ['chat-1', 'session-1', 'done-2-row']
   )
 })
 

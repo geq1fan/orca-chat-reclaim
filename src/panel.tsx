@@ -32,6 +32,7 @@ import {
   groupSessions,
   isClosable,
   isRunning,
+  selectDone,
   selectIdle,
   type SessionGroup
 } from './sessions'
@@ -513,9 +514,7 @@ export default function Panel(): OrcaNode {
   // 回收空闲 is about the whole machine, not the focused workspace: every idle session anywhere.
   const idle = view ? selectIdle(view.sessions) : []
   const tabsReadable = view === null ? true : view.tabsReadable
-  const doneCount = view
-    ? view.sessions.filter((session) => session.stateKnown && session.state === 'done').length
-    : 0
+  const doneCount = view ? selectDone(view.sessions).length : 0
   const tabOpenBlocked = view
     ? view.sessions.filter((session) => isClosable(session) && session.tab === 'open').length
     : 0
@@ -616,13 +615,7 @@ export default function Panel(): OrcaNode {
         <Callout tone="warning" title="确认回收空闲会话">
           <Stack gap="sm">
             <Stack gap="xs">
-              <Text size="sm">
-                {idle.length === 0
-                  ? doneCount > 0
-                    ? `全部工作区有 ${doneCount} 个 done 会话，但它们的页签都还开着（或没有可关闭的进程）。先在 Orca 里关掉页签，再刷新。`
-                    : '全部工作区没有状态为 done 的会话，无需回收。'
-                  : plan.headline}
-              </Text>
+              <Text size="sm">{plan.headline}</Text>
               {idle.length > 0 ? (
                 <Box direction="column" gap="xs">
                   {plan.groups.map((group, index) => (

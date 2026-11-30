@@ -592,7 +592,7 @@ test('an unreadable tab store reads as tabsReadable=false, selects nothing and r
   await worker.deactivate()
 })
 
-test('reclaim skips a session whose tab opened and keeps closing the rest of the batch', async () => {
+test('reclaim skips only the session whose tab opened and finishes the rest of the batch', async () => {
   const host = hostWith([chat(S1, { stateStartedAt: 3000 }), chat(S2, { stateStartedAt: 1000 })])
   // Read 1 is the snapshot (no tabs open); read 2 is S1's re-check, which finds its tab open again;
   // read 3 is S2's re-check, still closed.
@@ -620,7 +620,8 @@ test('reclaim skips a session whose tab opened and keeps closing the rest of the
     signalGroup: (pgid) => {
       signalled.push(pgid)
     },
-    isAlive: () => true,
+    // Every signalled group dies, so S2 closes normally and only the tab_open skip is in play.
+    isAlive: (pid) => !signalled.includes(pid),
     ownPgid: async () => 1,
     now: () => clock,
     sleep: async (ms) => {
@@ -636,13 +637,62 @@ test('reclaim skips a session whose tab opened and keeps closing the rest of the
     result.outcomes.map((outcome) => [outcome.sessionId, outcome.ok, outcome.code ?? null, outcome.tab]),
     [
       [S1, false, 'tab_open', 'open'],
-      [S2, false, 'still_alive', 'closed']
+      [S2, true, null, 'closed']
     ]
   )
-  // The tab_open refusal is a skip, not a batch failure: S2 was still attempted. (Its fake process
-  // never dies, so it fails with still_alive — which does stop the batch, as specified.)
-  assert.equal(result.stoppedAtFailure, true)
+  // A tab_open skip is not a batch failure: the run reached its end and closed everything else.
+  assert.equal(result.stoppedAtFailure, false)
   assert.deepEqual(signalled, [901])
+  await worker.deactivate()
+})
+
+test('a terminal session whose tab opened between the list and the close refuses before terminal.close', async () => {
+  const host = hostWith([agent('t1')])
+  const tabsRef: { tabs: string[] | null } = { tabs: [] }
+  fakeOps('', { tabsRef })
+  const worker = await mountWorker(main, { host })
+
+  const listed = await worker.request('sessions.list', {})
+  assert.equal(listed.sessions[0]?.terminalId, 't1')
+  assert.equal(listed.sessions[0]?.tab, 'closed')
+
+  tabsRef.tabs = ['terminal:t1']
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', terminalId: 't1' })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.equal(outcome.tab, 'open')
+  assert.deepEqual(
+    host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')),
+    []
+  )
+  await worker.deactivate()
+})
+
+test('a tab on the canonical id still blocks a row that agents.list reports by a native id', async () => {
+  const NATIVE = '/Users/me/.pi/agent/sessions/x/pi.jsonl'
+  const host = hostWith([chat(NATIVE, { agent: 'pi' })])
+  const tabsRef: { tabs: string[] | null } = { tabs: [] }
+  const signalled = fakeOps(agentProcessTable([{ pid: 87861, binary: PI, args: '' }]), {
+    records: [
+      liveRecord('orca-pi-1', 87863, { provider: 'pi', nativeId: NATIVE, chainIds: [NATIVE] })
+    ],
+    tabsRef
+  })
+  const worker = await mountWorker(main, { host })
+
+  // The row's id is the native path; the tab holds the canonical Orca id, exactly what the
+  // snapshot resolves. Both must be looked at when the tab store is re-read.
+  const listed = await worker.request('sessions.list', {})
+  assert.equal(listed.sessions[0]?.orcaSessionId, 'orca-pi-1')
+  assert.equal(listed.sessions[0]?.tab, 'closed')
+
+  tabsRef.tabs = ['agent-session:orca-pi-1']
+  const outcome = await worker.request('sessions.close', { workspaceId: 'w1', sessionId: NATIVE, pid: 87863 })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'tab_open')
+  assert.deepEqual(signalled, [])
   await worker.deactivate()
 })
 

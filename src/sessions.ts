@@ -1,10 +1,8 @@
 import type { SessionRow, SessionSnapshot, WorkspaceRow } from './protocol'
 
-/** Sessions in `workspaceId` known to have finished, whatever runs them. */
-export function selectDone(sessions: readonly SessionRow[], workspaceId: string): SessionRow[] {
-  return sessions.filter(
-    (session) => session.workspaceId === workspaceId && session.stateKnown && session.state === 'done'
-  )
+/** Every session on the machine known to have finished, whatever runs it and in which workspace. */
+export function selectDone(sessions: readonly SessionRow[]): SessionRow[] {
+  return sessions.filter((session) => session.stateKnown && session.state === 'done')
 }
 
 /** Whether this row has a live thing to close: a terminal, or a matched agent process. */
@@ -31,7 +29,7 @@ export function isClosable(session: SessionRow): boolean {
  * and rows whose tab state is unreadable are never selected.
  */
 export function selectIdle(sessions: readonly SessionRow[]): SessionRow[] {
-  return sessions.filter((session) => isClosable(session) && session.tab === 'closed')
+  return selectDone(sessions).filter((session) => isClosable(session) && session.tab === 'closed')
 }
 
 export type SessionGroup = { workspace: WorkspaceRow; sessions: SessionRow[] }

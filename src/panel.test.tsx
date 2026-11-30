@@ -20,6 +20,7 @@ function row(overrides: Partial<SessionRow>): SessionRow {
     workspaceId: 'w1',
     workspaceName: '工作区一',
     workspaceKind: 'worktree',
+    workspacePath: null,
     terminalId: 't1',
     title: 'Claude 一',
     agent: 'claude',

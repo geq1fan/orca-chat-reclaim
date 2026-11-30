@@ -23,6 +23,8 @@ export type TabSession = {
   terminalId: string | null
   sessionId: string | null
   orcaSessionId: string | null
+  /** More ids the same session may be titled by (row id, canonical id, native path); all count. */
+  sessionIds?: readonly (string | null | undefined)[]
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -31,7 +33,11 @@ function nonEmptyString(value: unknown): string | null {
 
 /**
  * Parses the `sqlite3 -readonly -json` rows `{k, p}` of the `unifiedTabs` parts query.
- * A bad row is skipped on its own; anything that is not an array of rows is `null`.
+ *
+ * Fail-closed: the query only returns `unifiedTabs` rows, so a row whose key or payload is not the
+ * shape this version understands means the store changed, and the whole read is `null` (`unknown`).
+ * Skipping it would drop that workspace's tabs, and every session of it would then read `closed` —
+ * the one direction that kills a conversation someone is looking at.
  */
 export function parseTabRows(rows: unknown): OpenTabs | null {
   if (!Array.isArray(rows)) return null
@@ -39,25 +45,33 @@ export function parseTabRows(rows: unknown): OpenTabs | null {
   const terminalIds = new Set<string>()
 
   for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+    const { k, p } = row as { k?: unknown; p?: unknown }
+    let key: unknown
     try {
-      if (!row || typeof row !== 'object' || Array.isArray(row)) continue
-      const { k, p } = row as { k?: unknown; p?: unknown }
-      const key = typeof k === 'string' ? (JSON.parse(k) as unknown) : null
-      if (!Array.isArray(key) || key[0] !== 'unifiedTabs') continue
-      // `p` is a JSON tab array, or an empty string when Orca stored no tabs for that workspace.
-      const payload = typeof p === 'string' ? (p.trim() === '' ? [] : (JSON.parse(p) as unknown)) : p
-      if (!Array.isArray(payload)) continue
-      for (const tab of payload) {
-        if (!tab || typeof tab !== 'object' || Array.isArray(tab)) continue
-        const entry = tab as { contentType?: unknown; entityId?: unknown }
-        const entityId = nonEmptyString(entry.entityId)
-        if (!entityId) continue
-        if (entry.contentType === 'agent-session') agentSessionIds.add(entityId)
-        else if (entry.contentType === 'terminal') terminalIds.add(entityId)
-      }
+      key = typeof k === 'string' ? JSON.parse(k) : null
     } catch {
-      // One malformed part must not lose every other workspace's tabs.
-      continue
+      return null
+    }
+    if (!Array.isArray(key) || key[0] !== 'unifiedTabs') return null
+    // Orca stores the tab array as JSON text (`[]` for a workspace with no tabs); anything that is
+    // not that array — NULL, `''`, an object payload — is a store this version cannot trust.
+    let payload: unknown = p
+    if (typeof p === 'string') {
+      try {
+        payload = JSON.parse(p)
+      } catch {
+        return null
+      }
+    }
+    if (!Array.isArray(payload)) return null
+    for (const tab of payload) {
+      if (!tab || typeof tab !== 'object' || Array.isArray(tab)) continue
+      const entry = tab as { contentType?: unknown; entityId?: unknown }
+      const entityId = nonEmptyString(entry.entityId)
+      if (!entityId) continue
+      if (entry.contentType === 'agent-session') agentSessionIds.add(entityId)
+      else if (entry.contentType === 'terminal') terminalIds.add(entityId)
     }
   }
 
@@ -102,18 +116,26 @@ export function resolveProfileStateDbPath(
   return join(orcaDir, 'profiles', profileId, 'profile-state.db')
 }
 
+/** Every distinct non-empty id this session may appear as, including the row's own id. */
+export function sessionTabIds(session: TabSession): string[] {
+  const ids = new Set<string>()
+  for (const id of [session.sessionId, session.orcaSessionId, ...(session.sessionIds ?? [])]) {
+    if (typeof id === 'string' && id.length > 0) ids.add(id)
+  }
+  return [...ids]
+}
+
 /**
- * Whether this session still has a tab open. A chat is recognised by its Orca session id (the
- * canonical one and the row id, which for `pi` is a native path), a terminal session by its
- * terminal id. `openTabs === null` means the store was unreadable: `unknown`, never `closed`.
+ * Whether this session still has a tab open. Any of its ids may be the tab's `entityId`: the tab
+ * can hold the canonical Orca session id while `agents.list` reports a native id, or the reverse.
+ * A row with no id at all cannot be matched, so it is `unknown` rather than assumed closed.
+ * `openTabs === null` means the store was unreadable: `unknown`, never `closed`.
  */
 export function tabStateOf(session: TabSession, openTabs: OpenTabs | null): TabState {
   if (openTabs === null) return 'unknown'
-  if (session.terminalId !== null) {
-    return openTabs.terminalIds.has(session.terminalId) ? 'open' : 'closed'
-  }
-  const ids = [session.sessionId, session.orcaSessionId].filter(
-    (id): id is string => id !== null && id.length > 0
-  )
+  const ids = sessionTabIds(session)
+  if (ids.length === 0) return 'unknown'
+  // A session shown as an agent-session tab is just as open as one with a terminal tab; both count.
+  if (session.terminalId !== null && openTabs.terminalIds.has(session.terminalId)) return 'open'
   return ids.some((id) => openTabs.agentSessionIds.has(id)) ? 'open' : 'closed'
 }

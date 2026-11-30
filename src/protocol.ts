@@ -17,6 +17,8 @@ export type SessionRow = {
   workspaceId: string
   workspaceName: string
   workspaceKind: 'worktree' | 'folder'
+  /** The workspace directory, used to narrow its session records (as the snapshot does). */
+  workspacePath: string | null
   /**
    * The terminal that runs the session. Chat sessions are structured agent sessions, not
    * terminals: Orca reports `null` for them, and `terminal.close` cannot address them.
