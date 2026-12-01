@@ -31,6 +31,7 @@ import {
   describeReclaim,
   groupSessions,
   isClosable,
+  isReclaimSkip,
   isRunning,
   selectDone,
   selectIdle,
@@ -193,6 +194,16 @@ async function closeSession(row: SessionRow): Promise<void> {
   }
 }
 
+/**
+ * The tail of the reclaim notice. A skipped session was never attempted, so the notice names how
+ * many and what they need instead of counting them as failures.
+ */
+function skippedNote(count: number): string {
+  return count > 0
+    ? `另有 ${count} 个未回收：终端在别的工作区，需切到该工作区后再回收；chat 会话不受此限。`
+    : ''
+}
+
 async function reclaimIdle(): Promise<void> {
   set(reclaiming, true)
   set(actionError, null)
@@ -200,26 +211,29 @@ async function reclaimIdle(): Promise<void> {
   try {
     const result = await plugin.request('sessions.reclaim', {}, { timeoutMs: 120000 })
     const closed = result.outcomes.filter((outcome) => outcome.ok).length
-    const failed = result.outcomes.find((outcome) => !outcome.ok)
+    const skipped = result.outcomes.filter((outcome) => !outcome.ok && isReclaimSkip(outcome.code)).length
+    const failed = result.outcomes.find((outcome) => !outcome.ok && !isReclaimSkip(outcome.code))
     const currentSessions = read(snapshot)?.sessions ?? []
     for (const outcome of result.outcomes) {
       if (!outcome.ok && outcome.sessionId) {
         const matchedRow = currentSessions.find(
           (session) => session.sessionId === outcome.sessionId || session.orcaSessionId === outcome.sessionId
         )
+        // A skipped session was never attempted, so its row says 跳过, not 关闭失败.
+        const skip = isReclaimSkip(outcome.code)
         setRowResult(matchedRow ? rowKey(matchedRow) : outcome.sessionId, {
-          ok: false,
-          text: `关闭失败：${outcome.message}`
+          ok: skip,
+          text: skip ? `跳过：${outcome.message}` : `关闭失败：${outcome.message}`
         })
       }
     }
-    if (failed && !failed.ok) {
+    if (failed) {
       set(
         actionError,
         `回收中断：已关闭 ${closed} 个，其余未动 —— ${failed.message}（${failed.code}）。`
       )
     } else {
-      set(notice, `回收完成：已关闭 ${closed} 个空闲会话。`)
+      set(notice, `回收完成：已关闭 ${closed} 个空闲会话。${skippedNote(skipped)}`)
     }
   } catch (error) {
     set(actionError, `回收失败：${describe(error)}`)

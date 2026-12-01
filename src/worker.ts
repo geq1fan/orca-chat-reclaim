@@ -38,7 +38,7 @@ import {
   type MemoryWorktree,
   type SignalOps
 } from './sessionProcess'
-import { selectIdle } from './sessions'
+import { isReclaimSkip, selectIdle } from './sessions'
 import { tabStateOf, type OpenTabsRead, type TabState } from './tabState'
 
 /**
@@ -758,6 +758,35 @@ async function readSnapshot(orca: OrcaWorkerApi, refreshTitles: boolean): Promis
   }
 }
 
+/**
+ * Whether `terminalId` can be closed at all. The host only closes a terminal of the focused
+ * workspace (or one this plugin opened, which it never does) and judges that by main-process
+ * state, not by what `terminal.focus` just showed: focusing does not make the close legal, and
+ * Orca's own session state catches up about 150ms later. So read the focused workspace's
+ * terminals first — the same check the gate makes — and refuse before touching anything.
+ */
+async function closeableTerminal(
+  orca: OrcaWorkerApi,
+  terminalId: string
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  let context: { terminals?: { id: string }[] } | null
+  try {
+    context = await orca.host.call('workspace.readContext')
+  } catch (error) {
+    return { ok: false, message: `读不到当前活动工作区的终端：${messageOf(error)}` }
+  }
+  if (!context) {
+    return { ok: false, message: '当前没有活动的工作区，Orca 只允许关闭活动工作区里的终端' }
+  }
+  const terminals = context.terminals ?? []
+  if (terminals.some((terminal) => terminal.id === terminalId)) return { ok: true }
+  return {
+    ok: false,
+    message:
+      '这个终端在别的工作区，Orca 只允许关闭当前活动工作区的终端：切到该工作区再回收，或先关掉它的页签'
+  }
+}
+
 /** `terminal.close` only accepts a terminal of the focused workspace, so focus it first. */
 async function closeTerminal(
   orca: OrcaWorkerApi,
@@ -940,6 +969,21 @@ async function closeOne(orca: OrcaWorkerApi, input: CloseInput): Promise<CloseOu
   }
 
   if (match.terminalId) {
+    const focusable = await closeableTerminal(orca, match.terminalId)
+    if (!focusable.ok) {
+      // Nothing was attempted, so a batch keeps going: this says nothing about the next session.
+      return finish(
+        {
+          ...base,
+          sessionId,
+          tab,
+          terminalId: match.terminalId,
+          code: 'terminal_other_workspace',
+          message: focusable.message
+        },
+        title
+      )
+    }
     const closed: { ok: boolean; code?: string; message?: string } = dryRun
       ? { ok: true }
       : await closeTerminal(orca, match.terminalId)
@@ -1002,9 +1046,10 @@ async function reclaimIdle(orca: OrcaWorkerApi, dryRun: boolean): Promise<Reclai
       dryRun
     })
     outcomes.push(outcome)
-    // A tab that opened (or a store that went unreadable) between the snapshot and this close says
-    // nothing about the next session: skip this one and keep going.
-    if (!outcome.ok && (outcome.code === 'tab_open' || outcome.code === 'tab_unknown')) {
+    // A tab that opened (or a store that went unreadable) between the snapshot and this close, or a
+    // terminal in another workspace, says nothing about the next session: skip this one and keep
+    // going.
+    if (!outcome.ok && isReclaimSkip(outcome.code)) {
       orca.log(`reclaim 跳过 ${session.title}：${outcome.code}`)
       continue
     }
@@ -1028,9 +1073,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('sessions.reclaim', async ({ dryRun }) => {
     const result = await reclaimIdle(orca, dryRun === true)
     const closed = result.outcomes.filter((outcome) => outcome.ok).length
-    const skipped = result.outcomes.filter(
-      (outcome) => outcome.code === 'tab_open' || outcome.code === 'tab_unknown'
-    ).length
+    const skipped = result.outcomes.filter((outcome) => !outcome.ok && isReclaimSkip(outcome.code)).length
     orca.log(`reclaimed ${closed}/${result.outcomes.length} across all workspaces (${skipped} skipped)`)
     return result
   })

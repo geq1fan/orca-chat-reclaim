@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { SessionRow, SessionSnapshot } from './protocol'
-import { describeReclaim, groupSessions, selectDone, selectIdle } from './sessions'
+import { describeReclaim, groupSessions, isReclaimSkip, selectDone, selectIdle } from './sessions'
 
 function row(overrides: Partial<SessionRow> = {}): SessionRow {
   return {
@@ -170,4 +170,16 @@ test('describeReclaim groups the selection by workspace, three titles each, and 
   const empty = describeReclaim([])
   assert.deepEqual(empty.groups, [])
   assert.equal(empty.headline, '没有可回收的空闲会话。')
+})
+
+test('a reclaim run skips tab and other-workspace refusals but stops on anything else', () => {
+  // These three are limitations of the moment or of Orca, not failures of the machine.
+  assert.equal(isReclaimSkip('tab_open'), true)
+  assert.equal(isReclaimSkip('tab_unknown'), true)
+  assert.equal(isReclaimSkip('terminal_other_workspace'), true)
+  // Everything else (a broken ps, a lost group leadership, a missing handle) stops the batch.
+  assert.equal(isReclaimSkip('not_group_leader'), false)
+  assert.equal(isReclaimSkip('ps_failed'), false)
+  assert.equal(isReclaimSkip('action_failed'), false)
+  assert.equal(isReclaimSkip(undefined), false)
 })

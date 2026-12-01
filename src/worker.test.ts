@@ -354,7 +354,9 @@ test('reports a refusal when no process matches the session', async () => {
 })
 
 test('closes a terminal-backed session through the terminal API', async () => {
+  // The terminal is in the focused workspace, which is the one state `terminal.close` accepts.
   const host = hostWith([agent('t1', { title: '终端会话' })], {
+    'workspace.readContext': { ...context, terminals: [{ id: 't1', title: '终端会话' }] },
     'terminal.focus': { focused: true },
     'terminal.close': { closed: true }
   })
@@ -665,6 +667,130 @@ test('a terminal session whose tab opened between the list and the close refuses
   assert.deepEqual(
     host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')),
     []
+  )
+  await worker.deactivate()
+})
+
+test('a terminal in another workspace is refused with terminal_other_workspace and nothing is attempted', async () => {
+  // `terminal.focus` would show that workspace, but Orca's gate judges the main-process active
+  // workspace, which has not moved yet (and will not just from focusing). Refuse up front.
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [workspace('w1', '工作区一', 1), workspace('w2', '工作区二', 0)],
+        truncated: false
+      },
+      'workspace.readContext': { ...context, workspaceId: 'w2', terminals: [] },
+      'agents.list': { agents: [agent('t1', { title: '终端会话' })] },
+      'terminal.focus': { focused: true },
+      'terminal.close': { closed: true }
+    }
+  })
+  fakeOps('')
+  const worker = await mountWorker(main, { host })
+
+  const outcome = await worker.request('sessions.close', {
+    workspaceId: 'w1',
+    sessionId: 'session-t1',
+    terminalId: 't1'
+  })
+
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'terminal_other_workspace')
+  assert.match(outcome.message ?? '', /切到该工作区/)
+  assert.deepEqual(
+    host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')),
+    []
+  )
+  await worker.deactivate()
+})
+
+test('reclaim skips a terminal in another workspace and closes the chat sessions after it', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [workspace('w1', '工作区一', 1), workspace('w2', '工作区二', 0)],
+        truncated: false
+      },
+      // The active workspace is w2, so w1's terminal cannot be closed by this plugin.
+      'workspace.readContext': { ...context, workspaceId: 'w2', terminals: [] },
+      'agents.list': ({ workspaceId }: { workspaceId: string }) => ({
+        agents:
+          workspaceId === 'w1'
+            ? [agent('t1', { title: '终端会话', stateStartedAt: 3000 }), chat(S1, { stateStartedAt: 2000 })]
+            : []
+      }),
+      'terminal.focus': { focused: true },
+      'terminal.close': { closed: true }
+    }
+  })
+  const signalled = fakeOps(processTable([{ pid: 900, resume: S1 }]), {
+    records: [liveRecord('orca-1', 900, { nativeId: S1, chainIds: [S1] })]
+  })
+  const worker = await mountWorker(main, { host })
+
+  const result = await worker.request('sessions.reclaim', {})
+
+  assert.deepEqual(
+    result.outcomes.map((outcome) => [outcome.terminalId ?? outcome.sessionId, outcome.ok, outcome.code ?? null]),
+    [
+      ['t1', false, 'terminal_other_workspace'],
+      [S1, true, null]
+    ]
+  )
+  // A terminal in another workspace is a skip, not a batch failure: the chat after it still closed.
+  assert.equal(result.stoppedAtFailure, false)
+  assert.deepEqual(signalled, [900])
+  assert.deepEqual(
+    host.calls.map((call) => call.method).filter((method) => method.startsWith('terminal.')),
+    []
+  )
+  await worker.deactivate()
+})
+
+test('reclaim closes a terminal in the active workspace and skips one in another', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [workspace('w1', '工作区一', 1), workspace('w2', '工作区二', 1)],
+        truncated: false
+      },
+      'workspace.readContext': { ...context, workspaceId: 'w1', terminals: [{ id: 't1' }] },
+      'agents.list': ({ workspaceId }: { workspaceId: string }) => ({
+        agents:
+          workspaceId === 'w1'
+            ? [agent('t1', { title: '终端会话', stateStartedAt: 3000 })]
+            : workspaceId === 'w2'
+              ? [agent('t9', { title: '别的终端', stateStartedAt: 1000 })]
+              : []
+      }),
+      'terminal.focus': { focused: true },
+      'terminal.close': { closed: true }
+    }
+  })
+  fakeOps('')
+  const worker = await mountWorker(main, { host })
+
+  const result = await worker.request('sessions.reclaim', {})
+
+  assert.deepEqual(
+    result.outcomes.map((outcome) => [outcome.terminalId, outcome.ok, outcome.code ?? null]),
+    [
+      ['t1', true, null],
+      ['t9', false, 'terminal_other_workspace']
+    ]
+  )
+  assert.equal(result.outcomes.filter((outcome) => outcome.ok).length, 1)
+  assert.equal(result.outcomes.filter((outcome) => outcome.code === 'terminal_other_workspace').length, 1)
+  assert.equal(result.stoppedAtFailure, false)
+  assert.deepEqual(
+    host.calls
+      .filter((call) => call.method.startsWith('terminal.'))
+      .map((call) => [call.method, call.params]),
+    [
+      ['terminal.focus', { terminalId: 't1' }],
+      ['terminal.close', { terminalId: 't1' }]
+    ]
   )
   await worker.deactivate()
 })

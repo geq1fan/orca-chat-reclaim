@@ -87,6 +87,40 @@ export type SessionSnapshot = {
   recentOps: OpRecord[]
 }
 
+/**
+ * Why a close did not happen. `terminal_other_workspace` is the one that is a limitation of Orca
+ * rather than a failure: `terminal.close` only accepts a terminal of the focused workspace, and
+ * this session's terminal belongs to another one. A reclaim run skips it and carries on. The
+ * host's own codes (`action_failed`, `not_permitted`, …) still arrive as plain strings.
+ */
+export type CloseCode =
+  | 'not_found'
+  | 'list_failed'
+  | 'not_idle'
+  | 'tab_open'
+  | 'tab_unknown'
+  | 'terminal_other_workspace'
+  | 'not_focused'
+  | 'no_handle'
+  | 'no_process'
+  | 'ambiguous'
+  | 'not_group_leader'
+  | 'own_group'
+  | 'no_parent'
+  | 'kind_mismatch'
+  | 'start_time_unknown'
+  | 'start_time_mismatch'
+  | 'process_changed'
+  | 'no_record'
+  | 'db_failed'
+  | 'ps_failed'
+  | 'lease_unreconciled'
+  | 'lease_not_live'
+  | 'remote_host'
+  | 'signal_failed'
+  | 'still_alive'
+  | (string & {})
+
 export type CloseOutcome = {
   ok: boolean
   workspaceId: string
@@ -95,7 +129,7 @@ export type CloseOutcome = {
   how: 'terminal' | 'signal' | null
   dryRun: boolean
   /** Why it was refused, when `ok` is false. */
-  code?: string
+  code?: CloseCode
   message?: string
   terminalId?: string
   /** The conversation id the process answered to, when the agent CLI carries one. */
@@ -169,7 +203,9 @@ declare module 'orca' {
     }
     /**
      * Closes every session in every workspace whose state is `done` and whose tab is already
-     * closed, one at a time. Sessions whose tab opened in the meantime are skipped.
+     * closed, one at a time. Sessions whose tab opened in the meantime, and sessions whose terminal
+     * lives in another workspace (Orca closes only the focused workspace's terminals), are skipped
+     * and the run continues; their `CloseOutcome.code` says why.
      */
     'sessions.reclaim': {
       input: { dryRun?: boolean }
