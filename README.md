@@ -17,7 +17,7 @@ Orca 的「资源管理器」能看清每个 bot/工作区占了多少内存，�
 - 每行一个「关闭」按钮，两步确认：点「关闭」后变成「确认关闭」，再点才真的关。**只有 `stateKnown && state === 'done'`、匹配到进程（或带终端）、且页签已关的会话能点**；运行中 / 待确认 / 等待中、状态未知、无法判定、未运行、页签打开、页签未知都置灰，并通过悬浮提示说明原因。
 - 每次点击的结果都落在那一行里：成功显示「已关闭」，失败显示「关闭失败：<原因>」，同时顶部还有一条带错误码的提示，最近的记录进「最近操作」。
 - 页签存储读不到时（文件不在、`authority` 不是 `sqlite`、表或字段变了、`sqlite3` 报错），顶部出现一条 warning 横幅「页签状态不可读：<原因>。为避免误关正在查看的会话，关闭与回收已停用。」，此时所有「关闭」与「回收空闲」按钮一起置灰——宁可什么都不做，也不猜哪些页签已经关了。
-- 顶部「刷新」重新读取全部工作区（页签状态也随这一次读取更新，所以它是刷新时的快照）；「回收空闲 (n)」一次关闭**所有工作区**里状态为 `done`（且 `stateKnown`）、带终端或已核验进程、**页签已关**的会话：确认框先按工作区列出将关闭哪几条（每个工作区最多三个标题，其余写「等 N 个」），确认后才逐条执行。正在跑的（`working`）、状态未知的、页签还开着的永远不会被回收；其中某一条在真正关闭前页签又打开了，只跳过这一条，其余继续。
+- 顶部「刷新」重新读取全部工作区（页签状态也随这一次读取更新，所以它是刷新时的快照）；「回收空闲 (n)」一次关闭**所有工作区**里状态为 `done`（且 `stateKnown`）、带终端或已核验进程、**页签已关**的会话：确认框先按工作区列出将关闭哪几条（每个工作区最多三个标题，其余写「等 N 个」），确认后才逐条执行。正在跑的（`working`）、状态未知的、页签还开着的永远不会被回收；其中某一条在真正关闭前页签又打开了，或它的终端在别的工作区（见「已知限制」），只跳过这一条，其余继续。
 - 底部「最近操作」可展开：每次关闭的目标 pid / pgid / uuid / 标题、成功或失败和原因，最多 50 条（存在 `orca.storage`）。
 - 关闭失败会显示 Orca 或系统返回的原始错误码和消息，不会静默跳过。
 
@@ -49,9 +49,10 @@ Orca 把每个工作区打开着的页签持久化在**当前 profile** 的状�
 
 任何一次关闭都先重新读一次该工作区的 `agents.list`：会话不在了（通过 `sessionId` 与 `SessionRecord` 别名匹配）就报「已经不在了」，状态不是 `done` 就拒绝；**随后再读一次页签存储**，用**这行能拿到的全部 id**——`agents.list` 报的行 id、调用方给的规范 Orca sessionId、工作区路径下重新查到的租约记录里的 `session_id` / `native_id` / 别名链——当场重算页签状态：任一 id 命中打开着的页签就报 `tab_open` 拒绝（面板的列表可能是几秒前的，这期间你可能刚打开了那个页签），读不到就报 `tab_unknown` 拒绝。这条复查比面板快照只宽不严，所以快照判「已关」的会话不会因为 id 体系不同而被漏判。只有页签确实已关才往下走，再按会话形态选路径；带终端的会话走 `terminal.close` 前同样过这一关（用的是 `terminalId` 与该行能拿到的会话 id，不查 `native_id` / 别名链，因为这些 id 已在上面那一步里并进来了），chat 会话的租约路径（记录的 `session_id` / `native_id` / 别名链）与命令行 id 兜底路径（行 id、调用方 id、候选 id）在发 SIGTERM 前也各自再过一次。干跑也走这些步骤并在返回里带上 `tab`。
 
-**带终端的会话**（`terminalId` 不为空）走 Orca 自己的路径：
+**带终端的会话**（`terminalId` 不为空）走 Orca 自己的路径，但先做一次同样的预判：
 
-1. `terminal.focus` 把这个终端所在的工作区显示出来并聚焦（`terminal.close` 只接受「当前聚焦工作区」的终端）；
+0. `workspace.readContext` 读出**当前活动工作区**的终端列表（宿主判 `terminal.close` 能不能关时用的是同一份状态）；这个 `terminalId` 不在里面 → 直接报 `terminal_other_workspace` 并跳过，**不调 `terminal.focus` / `terminal.close`**。`terminal.focus` 只驱动 renderer，主进程的会话状态要防抖后才回写，聚焦后立刻 close 必被宿主拒绝（`action_failed`），所以靠聚焦「绕开」门禁是行不通的；
+1. `terminal.focus` 把这个终端所在的工作区显示出来并聚焦；
 2. `terminal.close` 关闭终端，里面跑的进程随之结束。
 
 **chat 会话**（`terminalId` 为空）在发信号前做二次核验（防 TOCTOU 与 PID 复用）：
@@ -72,7 +73,7 @@ Orca 把每个工作区打开着的页签持久化在**当前 profile** 的状�
 | capability | 用途 |
 | --- | --- |
 | `storage:own` | `recentOps` 最近操作记录与面板持久化状态 |
-| `workspace:read` | `workspace.list`、`workspace.readContext`，以及接收工作区事件 |
+| `workspace:read` | `workspace.list`、`workspace.readContext`（判 `terminal.close` 能否关这个终端），以及接收工作区事件 |
 | `workspace:write` | `terminal.focus`（先聚焦才能关终端） |
 | `agent:read` | `agents.list`，以及接收 agent 状态事件 |
 | `terminal:send` | `terminal.close` |
@@ -155,4 +156,5 @@ orca plugin dev request . sessions.close --data '{"workspaceId":"<id>","sessionI
 - 页签状态来自 Orca 的内部存储（`profile-state.db` 的 `profile_state_document_parts`），不是公开 API：表名、字段或 authority 方式变了就读不到，插件会显示「页签状态不可读」并停用关闭，等适配后再用。Orca 写库是异步的，面板上的页签状态是**刷新时的快照**，所以关闭前还会再读一次。
 - 页签判定只认「会话 id 在某个工作区的打开页签里」：如果 Orca 换了 id 体系（例如某个 agent 的页签 `entityId` 不再等于会话 id），那个会话会被当成页签已关——这类变化和租约一样属于要跟着 Orca 版本适配的部分。
 - `terminal.focus` 是 desktop-only，浏览器客户端里带终端的会话会失败并显示 `not_focused` / `not_permitted`。
+- **其他工作区的终端会话不会自动回收**：`terminal.close` 只接受「当前活动工作区」的终端或本插件自己打开的终端（本插件不开终端），所以「回收空闲」遇到别的工作区的终端行会报 `terminal_other_workspace` 跳过，并继续跑完其余会话（面板提示「另有 N 个未回收：终端在别的工作区」）。要先切到那个工作区，再回收或单行关闭。chat 会话不受此限，仍跨工作区回收。
 - 面板每次读取都会问一遍全部工作区；某个工作区被拒绝或读取失败时，面板顶部会给出数量提示。

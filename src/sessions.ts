@@ -35,6 +35,18 @@ export function selectIdle(sessions: readonly SessionRow[]): SessionRow[] {
 export type SessionGroup = { workspace: WorkspaceRow; sessions: SessionRow[] }
 
 /**
+ * Refusal codes that say nothing about the rest of a reclaim batch, so the run skips that one
+ * session and keeps going: its tab opened again between the snapshot and the close, the tab store
+ * went unreadable, or its terminal lives in another workspace (Orca only closes terminals of the
+ * focused workspace). Any other refusal stops the batch instead of failing it once per session.
+ */
+export const RECLAIM_SKIP_CODES = ['tab_open', 'tab_unknown', 'terminal_other_workspace'] as const
+
+export function isReclaimSkip(code: string | undefined): boolean {
+  return code !== undefined && (RECLAIM_SKIP_CODES as readonly string[]).includes(code)
+}
+
+/**
  * Sessions grouped by workspace: focused workspace first, then workspaces with at least one
  * running session, then stopped-only workspaces, preserving `workspace.list` order within each
  * bucket; empty ones drop out.
@@ -100,6 +112,6 @@ export function describeReclaim(idle: readonly SessionRow[]): ReclaimPlan {
   const headline =
     idle.length === 0
       ? '没有可回收的空闲会话。'
-      : `将关闭全部工作区里 ${idle.length} 个页签已关的空闲会话（共 ${groups.length} 个工作区）：带终端的走 terminal.close，chat 会话按会话租约与进程启动时间核验后向进程组发 SIGTERM，进程会随之结束，无法撤销。页签仍在 Orca 里打开的会话不会被回收。`
+      : `将关闭全部工作区里 ${idle.length} 个页签已关的空闲会话（共 ${groups.length} 个工作区）：chat 会话按会话租约与进程启动时间核验后向进程组发 SIGTERM，进程会随之结束，无法撤销。带终端的会话只有终端在当前活动工作区时才会关闭，其他工作区的需先切到该工作区再回收。页签仍在 Orca 里打开的会话不会被回收。`
   return { headline, groups }
 }

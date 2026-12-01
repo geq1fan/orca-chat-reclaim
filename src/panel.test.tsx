@@ -246,6 +246,42 @@ test('reclaim covers every workspace and lists them before closing', async () =>
   assert.ok(view.find({ text: '回收完成：已关闭 1 个空闲会话。' }))
 })
 
+test('reclaim reports a terminal in another workspace as skipped, not as an interrupted batch', async () => {
+  view = await mount(panel, {
+    host: mockHost({
+      storage: stored(['w1', 'w2']),
+      requests: {
+        'sessions.list': () => snapshot,
+        'sessions.reclaim': () => ({
+          outcomes: [
+            {
+              ok: false,
+              workspaceId: 'w1',
+              sessionId: 'session-t1',
+              how: null,
+              dryRun: false,
+              code: 'terminal_other_workspace',
+              message: '这个终端在别的工作区，Orca 只允许关闭当前活动工作区的终端：切到该工作区再回收',
+              terminalId: 't1'
+            },
+            ok({ workspaceId: 'w2', terminalId: 't3' })
+          ],
+          stoppedAtFailure: false
+        })
+      }
+    })
+  })
+
+  await view.press({ role: 'button', text: '回收空闲 (2)' })
+  await view.press({ role: 'button', text: '确认关闭 2 个' })
+
+  // The batch finished; the other workspace's terminal is reported separately, never as 中断.
+  assert.equal(view.find({ text: /回收中断/ }), null)
+  assert.ok(view.find({ text: /回收完成：已关闭 1 个空闲会话。另有 1 个未回收：终端在别的工作区/ }))
+  assert.ok(view.find({ text: /跳过：这个终端在别的工作区/ }))
+  assert.deepEqual(view.errors, [])
+})
+
 const oneRow: SessionSnapshot = {
   workspaces: [{ id: 'folder:1', name: '小小', kind: 'folder', path: null, terminalCount: 0 }],
   sessions: [
